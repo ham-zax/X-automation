@@ -231,6 +231,9 @@ test('T1 cards carry relationship context for the source author', () => {
 
   assert.deepEqual(tracked.relationshipContext, {
     relationshipStage: 'responsive',
+    authorFollowers: null,
+    authorTier: 'unknown',
+    inWatchlist: false,
     saturationPressure: 12,
     saturationBand: 'low',
     repliesLast24hToAuthor: 1,
@@ -238,6 +241,9 @@ test('T1 cards carry relationship context for the source author', () => {
   });
   assert.deepEqual(untracked.relationshipContext, {
     relationshipStage: 'untracked',
+    authorFollowers: null,
+    authorTier: 'unknown',
+    inWatchlist: false,
     saturationPressure: null,
     saturationBand: null,
     repliesLast24hToAuthor: 0,
@@ -272,6 +278,80 @@ test('high one-way saturation ranks below an unsaturated peer without disqualify
   assert.equal(cards[1].relationshipContext.saturationPressure, 72);
 });
 
+test('T1 cards classify source authors from candidate metrics or the tracked follower count', () => {
+  const cards = replyCards(build({
+    candidates: [
+      cand(90, { observedMetrics: { authorFollowers: 800 } }),
+      cand(91),
+      cand(92, { observedMetrics: { authorFollowers: 200_000 } }),
+      cand(93),
+    ],
+    authorContext: { author90: { followerCount: 9000 }, author91: { followerCount: 8000 } },
+  }));
+  const byAuthor = new Map(cards.map((card) => [card.author, card]));
+  for (const [author, authorFollowers, authorTier] of [
+    ['author90', 800, 'tier_a_peer'], ['author91', 8000, 'tier_b_connector'],
+    ['author92', 200_000, 'tier_c_large'], ['author93', null, 'unknown'],
+  ]) {
+    const card = byAuthor.get(author);
+    assert.equal(card.authorTier, authorTier);
+    assert.equal(card.relationshipContext.authorTier, authorTier);
+    assert.equal(card.relationshipContext.authorFollowers, authorFollowers);
+  }
+});
+
+test('small-account ranking favors a responsive watchlist peer over a cold crowded thread', () => {
+  const input = {
+    candidates: [
+      cand(94, { viewsPerHour: 800, observedMetrics: { authorFollowers: 800, replies: 14 } }),
+      cand(95, { viewsPerHour: 100_000, observedMetrics: { authorFollowers: 200_000, replies: 80 } }),
+    ],
+    watchlistHandles: ['author94'],
+    authorContext: { author94: { relationshipStage: 'responsive' } },
+  };
+  const small = replyCards(build({ ...input, audience: { observedFollowers: 72 } }));
+  const established = replyCards(build({ ...input, audience: { observedFollowers: 1_000 } }));
+  assert.deepEqual(small.map((card) => card.author), ['author94', 'author95']);
+  assert.deepEqual(established.map((card) => card.author), ['author95', 'author94']);
+  assert.equal(small[0].relationshipContext.inWatchlist, true);
+  assert.equal(Math.round((small[0].score - established[1].score) * 10), 21);
+  assert.equal(Math.round((small[1].score - established[0].score) * 10), -8);
+});
+
+test('three one-way replies in 14 days lower rank while a reply back cancels the cooldown', () => {
+  const candidates = [cand(96), cand(97)];
+  const withCounts = (theirReplies14d) => replyCards(build({
+    candidates,
+    authorContext: { author96: { ourReplies14d: 3, theirReplies14d } },
+  }));
+  const oneWay = withCounts(0);
+  const reciprocal = withCounts(1);
+  assert.deepEqual(oneWay.map((card) => card.author), ['author97', 'author96']);
+  assert.deepEqual(reciprocal.map((card) => card.author), ['author96', 'author97']);
+  assert.equal(oneWay[1].score, reciprocal[0].score - 1.5);
+});
+
+test('main-feed cue reports long gaps and clears when a Quote or Original is recent', () => {
+  const cue = (attempts) => build({ attempts }).pace.mainFeedCue;
+  const empty = cue([]);
+  assert.equal(empty.needed, true);
+  assert.equal(empty.hoursSinceMainFeed, null);
+  assert.match(empty.reason, /Craft Quote or Proof Original/);
+  assert.equal(cue([attempt('original', 36 * 60)]).needed, true);
+  assert.equal(cue([attempt('quote', 36 * 60 - 1)]).needed, false);
+  assert.deepEqual(cue([attempt('quote', 37 * 60)]), { ...empty, hoursSinceMainFeed: 37 });
+  for (const pipeline of ['original', 'quote']) {
+    assert.deepEqual(cue([attempt(pipeline, 60)]), { needed: false, hoursSinceMainFeed: 1, reason: null });
+  }
+});
+
+test('pace includes the small-account learning digest alongside recommendations', () => {
+  const digest = ['Authors answered 2 of 8 replies in 14 days.'];
+  const recommendations = [{ topic: 'builder tools' }];
+  const { pace } = build({ analysis: { revision: 3, generatedAt: NOW, recommendations, smallAccount: { digest } } });
+  assert.deepEqual(pace.learning, { revision: 3, generatedAt: NOW, recommendations, digest });
+});
+
 function scoutStoreStub({ candidates = [], engagementItems = [], profiles = {}, events = {} } = {}) {
   const calls = { listEngagementItems: [], getRelationshipProfile: [], listRelationshipEvents: [] };
   const store = {
@@ -301,6 +381,22 @@ function scoutStoreStub({ candidates = [], engagementItems = [], profiles = {}, 
   return { store, calls };
 }
 
+test('readScoutInput counts reply events inside the inclusive 14-day window', () => {
+  const cutoff = NOW - 14 * 24 * 60 * MIN;
+  const event = (eventType, occurredAt) => ({ eventType, occurredAt });
+  const { store } = scoutStoreStub({
+    candidates: [cand(98)],
+    events: { author98: [
+      event('our_reply', cutoff - 1), event('our_reply', cutoff), event('our_reply', NOW),
+      event('target_reply', NOW), event('target_reply', NOW + 1), event('our_quote', NOW),
+    ] },
+  });
+  const input = readScoutInput(store, { now: NOW });
+  assert.deepEqual(input.watchlistHandles, []);
+  assert.equal(input.authorContext.author98.ourReplies14d, 2);
+  assert.equal(input.authorContext.author98.theirReplies14d, 1);
+});
+
 test('readScoutInput gathers ongoing conversations and author context without mutating store state', () => {
   const own = String(process.env.X_ACCOUNT || 'ham_zax').replace(/^@/, '').toLowerCase();
   const row = (handle, id) => ({
@@ -314,6 +410,7 @@ test('readScoutInput gathers ongoing conversations and author context without mu
     viral: { tier: 'trending', viewsPerHour: 4000, engagementsPerHour: 100 },
   });
   const candidates = [row('AuthorA', 1), row('authorb', 2), row('authorc', 3), row(own, 4)];
+  candidates[2].metrics.authorFollowers = 100;
   const engagementItems = [
     conversation(1),
     conversation(2, { engagementKind: 'initial_reply' }),
@@ -323,12 +420,16 @@ test('readScoutInput gathers ongoing conversations and author context without mu
     authora: {
       username: 'authora',
       relationshipStage: 'responsive',
+      scoreExplanation: { reach: { followerCount: 800 } },
       lastTargetResponseAt: NOW - 20 * MIN,
       lastOurInteractionAt: NOW - 200 * MIN,
     },
   };
   const events = { authorc: [{ eventType: 'our_reply', occurredAt: NOW - 2 * 24 * 60 * MIN }] };
   const { store, calls } = scoutStoreStub({ candidates, engagementItems, profiles, events });
+  store.getXSignalWatchlist = () => ({ targets: [
+    { username: 'AuthorA', enabled: true }, { username: 'authorb', enabled: false },
+  ] });
   const before = JSON.stringify({ candidates, engagementItems, profiles, events });
 
   const input = readScoutInput(store, { now: NOW });
@@ -342,11 +443,14 @@ test('readScoutInput gathers ongoing conversations and author context without mu
   assert.notEqual(input.activeConversations[0], engagementItems[0], 'conversations are plain copies');
 
   assert.deepEqual(Object.keys(input.authorContext), ['authora', 'authorb', 'authorc']);
+  assert.deepEqual(input.watchlistHandles, ['authora']);
   assert.deepEqual(calls.getRelationshipProfile, ['authora', 'authorb', 'authorc']);
   assert.deepEqual(calls.listRelationshipEvents.map((call) => call.username), ['authora', 'authorb', 'authorc']);
   assert.deepEqual(calls.listRelationshipEvents[0].options, { limit: 200 });
 
   assert.equal(input.authorContext.authora.relationshipStage, 'responsive');
+  assert.equal(input.authorContext.authora.followerCount, 800);
+  assert.equal(input.authorContext.authora.inWatchlist, true);
   assert.equal(input.authorContext.authora.saturationPressure, 0);
   assert.equal(input.authorContext.authora.saturationBand, 'low');
   assert.equal(input.authorContext.authora.lastTargetResponseAt, NOW - 20 * MIN);
@@ -354,6 +458,10 @@ test('readScoutInput gathers ongoing conversations and author context without mu
 
   assert.deepEqual(input.authorContext.authorb, {
     relationshipStage: 'untracked',
+    followerCount: null,
+    inWatchlist: false,
+    ourReplies14d: 0,
+    theirReplies14d: 0,
     saturationPressure: null,
     saturationBand: null,
     lastTargetResponseAt: null,
@@ -361,6 +469,9 @@ test('readScoutInput gathers ongoing conversations and author context without mu
   });
 
   assert.equal(input.authorContext.authorc.relationshipStage, 'untracked');
+  assert.equal(input.authorContext.authorc.followerCount, 100);
+  assert.equal(input.authorContext.authorc.ourReplies14d, 1);
+  assert.equal(input.authorContext.authorc.theirReplies14d, 0);
   assert.equal(input.authorContext.authorc.saturationPressure, 22);
   assert.equal(input.authorContext.authorc.saturationBand, 'low');
   assert.equal(input.authorContext.authorc.lastOurInteractionAt, NOW - 2 * 24 * 60 * MIN);

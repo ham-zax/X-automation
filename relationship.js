@@ -300,6 +300,16 @@ function relationshipPotential(profile, events, context = {}) {
   };
 }
 
+export function classifyAuthorTier(followerCount) {
+  if (followerCount == null) return 'unknown';
+  const count = Number(followerCount);
+  if (!Number.isFinite(count) || count < 0) return 'unknown';
+  if (count < 150) return 'tier_micro';
+  if (count < 3_000) return 'tier_a_peer';
+  if (count < 25_000) return 'tier_b_connector';
+  return 'tier_c_large';
+}
+
 function reachModifier(profile, context = {}) {
   const followerCount = finite(context.followerCount)
     ? Math.max(0, Number(context.followerCount))
@@ -307,6 +317,18 @@ function reachModifier(profile, context = {}) {
       ? Math.max(0, Number(profile.followerCount))
       : null;
   if (followerCount == null) return { value: 0, followerCount: null, bucket: 'unavailable' };
+  const ownerFollowers = finite(context.ownerFollowers) ? Math.max(0, Number(context.ownerFollowers)) : null;
+  if (ownerFollowers != null && ownerFollowers < 1_000) {
+    const tier = classifyAuthorTier(followerCount);
+    if (followerCount < 150) return { value: 0, followerCount, bucket: '<150', tier };
+    if (followerCount < 3_000) return { value: 3, followerCount, bucket: '150-3k', tier };
+    if (followerCount < 25_000) return { value: 2, followerCount, bucket: '3k-25k', tier };
+    if (followerCount < 100_000) return { value: 0, followerCount, bucket: '25k-100k', tier };
+    const stage = context.relationshipStage ?? profile?.relationshipStage
+      ?? deriveRelationshipStage(profile, context.events, context);
+    const warm = ['responsive', 'recurring', 'connected', 'mutual'].includes(stage);
+    return { value: warm ? 0 : -1, followerCount, bucket: '100k+', tier };
+  }
   if (followerCount < 1_000) return { value: -2, followerCount, bucket: '<1k' };
   if (followerCount < 5_000) return { value: -1, followerCount, bucket: '1k-5k' };
   if (followerCount < 20_000) return { value: 0, followerCount, bucket: '5k-20k' };
@@ -360,7 +382,7 @@ export function scoreRelationshipTarget(profile = {}, context = {}) {
   const potential = potentialObserved == null
     ? relationshipPotential(profile, events, context)
     : { value: round(potentialObserved), details: relationshipPotential(profile, events, context).details };
-  const reach = reachModifier(profile, context);
+  const reach = reachModifier(profile, { ...context, events });
   const authority = authorityScore(profile, topic.value, context);
   const density = customerDensity(profile, topic.value, context);
   const evidence = {
@@ -455,7 +477,7 @@ export function refreshRelationshipProfile(profile = {}, context = {}) {
   const summary = summarizeRelationshipEvents(events);
   const follow = effectiveFollowState(profile, events, context);
   const stage = deriveRelationshipStage({ ...profile, ...follow }, events, context);
-  const score = scoreRelationshipTarget({ ...profile, ...follow, ...summary }, { ...context, events });
+  const score = scoreRelationshipTarget({ ...profile, ...follow, ...summary }, { ...context, events, relationshipStage: stage });
   const eventTimes = events.map(eventTime).filter(Boolean);
   const firstSeenAt = Number(profile.firstSeenAt || profile.lastSeenAt || (eventTimes.length ? Math.min(...eventTimes) : now));
   const lastSeenAt = Math.max(Number(profile.lastSeenAt || 0), firstSeenAt);

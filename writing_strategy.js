@@ -14,6 +14,7 @@ import {
   getDraft,
   getEditorialRecommendation,
   getExperimentSummary,
+  getFreshGrowthFollowerObservation,
   getGrowthOperatorDelegation,
   getLatestEditorialSelectionForQueueItem,
   getLatestWritingStrategySelectionForQueueItem,
@@ -34,6 +35,17 @@ const AUTHORED_PIPELINES = new Set(['original', 'quote', 'thread', 'reply']);
 const INTENT_SET = new Set(INTENT_LABELS);
 const STYLE_SET = new Set(SEMANTIC_STYLE_LABELS);
 const EXPERIMENT_WINDOWS = [1440, 360, 60, 15];
+const SUPPRESSED_FOLLOWER_COHORTS = new Set(['mid', 'large', 'very_large']);
+const SMALL_ACCOUNT_GUIDANCE = Object.freeze({
+  active: true,
+  recommendedFormats: Object.freeze([
+    'demo_or_artifact_teardown',
+    'before_after_ui_or_systems_tradeoff',
+    'debugging_postmortem_or_micro_note',
+  ]),
+  linkPlacementRule: 'Never place external URLs in tweet 1; put any reference link in a self-reply.',
+  reason: 'Owner follower count is below 1,000; mega-account viral hooks are suppressed in favor of builder proof formats.',
+});
 
 const AI_RECOMMENDATION_SCHEMA = {
   type: 'object',
@@ -104,11 +116,27 @@ function externalGroup(group = {}) {
   };
 }
 
-function externalPatterns(report) {
+function externalPatterns(report, smallAccount) {
+  const excludedRows = smallAccount
+    ? report.rows.filter((row) => SUPPRESSED_FOLLOWER_COHORTS.has(row.followerCohort)) : [];
+  function usesExcludedCohort({ groupType, label }) {
+    return excludedRows.some((row) => {
+      switch (groupType) {
+        case 'hook': return row.hookLabels.includes(label);
+        case 'style': return row.styleLabels.includes(label);
+        case 'intent': return row.aiIntentConfidence >= 0.6 && row.aiPrimaryIntent === label;
+        case 'semantic_style': return row.aiIntentConfidence >= 0.6 && row.aiSemanticStyle === label;
+        // The report provides no row-level membership for feature groups.
+        case 'feature': return true;
+        default: return false;
+      }
+    });
+  }
+  const allowedGroups = (groups = []) => groups.filter((group) => !usesExcludedCohort(group)).map(externalGroup);
   return {
-    supportedGroups: (report.supportedGroups || []).map(externalGroup),
-    directionalGroups: (report.directionalGroups || []).map(externalGroup),
-    insufficientGroups: (report.insufficientGroups || []).map(externalGroup),
+    supportedGroups: allowedGroups(report.supportedGroups),
+    directionalGroups: allowedGroups(report.directionalGroups),
+    insufficientGroups: allowedGroups(report.insufficientGroups),
   };
 }
 
@@ -345,10 +373,12 @@ function writingStrategyFromSelection(selection) {
     experimentEvidence: Array.isArray(guidance.experimentEvidence) ? guidance.experimentEvidence : [],
     learnedRuleContext: Array.isArray(guidance.learnedRuleContext) ? guidance.learnedRuleContext : [],
     limitations: Array.isArray(guidance.limitations) ? guidance.limitations : [],
+    ...(guidance.context?.smallAccountGuidance ? { smallAccountGuidance: guidance.context.smallAccountGuidance } : {}),
   };
 }
 
 function generationContextFromSelection(selection, preparedAt, draft) {
+  const smallAccountGuidance = selection?.guidance?.context?.smallAccountGuidance;
   return {
     preparedAt,
     draftId: draft?.id ?? null,
@@ -360,6 +390,7 @@ function generationContextFromSelection(selection, preparedAt, draft) {
     strategyApplied: selection?.mode === 'apply',
     strategySnapshot: selection?.guidance ?? null,
     writingStrategy: writingStrategyFromSelection(selection),
+    ...(smallAccountGuidance ? { smallAccountGuidance } : {}),
   };
 }
 
@@ -445,6 +476,9 @@ export async function getWritingStrategyPreview(queueItemId) {
   const workflow = inspectWorkflow(queueItem.candidateKey);
   const editorialRecommendation = compactEditorialRecommendation(queueItem.id);
   const context = previewContext(workflow, editorialRecommendation);
+  const ownerFollowers = getFreshGrowthFollowerObservation()?.followers ?? null;
+  const smallAccount = ownerFollowers == null || ownerFollowers < 1_000;
+  if (smallAccount) context.smallAccountGuidance = SMALL_ACCOUNT_GUIDANCE;
   const viralReport = await analyzeStoredDataset({ days: 21, matureHours: 24, confidence: 0.90 });
   const reusableLabels = reusableOwnedStyleLabels();
   const internalOutcomes = ownAccountOutcomes(reusableLabels);
@@ -455,7 +489,7 @@ export async function getWritingStrategyPreview(queueItemId) {
     pipeline: context.pipeline,
     candidate: workflow.candidate,
     editorialRecommendation,
-    externalPatterns: externalPatterns(viralReport),
+    externalPatterns: externalPatterns(viralReport, smallAccount),
     internalOutcomes,
     experiments,
     learnedRules,
@@ -494,6 +528,7 @@ export async function getWritingStrategyPreview(queueItemId) {
       status: queueItem.status,
     },
     context,
+    ...(smallAccount ? { smallAccountGuidance: SMALL_ACCOUNT_GUIDANCE } : {}),
     availability: strategyAvailability(workflow, shortlist),
     evidenceSummary: {
       external: evidence.externalEvidence.length,

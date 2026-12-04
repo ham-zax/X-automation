@@ -116,6 +116,7 @@ import {
   getEditorialSelectionByRecommendation,
   getExperiment,
   getExperimentSummary,
+  getGrowthOperatorDelegation,
   getGrowthOperatorMemoryCheckpoint,
   getLearningOverview,
   getLatestEditorialPlan,
@@ -1617,6 +1618,26 @@ async function main() {
     return;
   }
 
+  if (command === 'quote-prepare') {
+    if (typeof payload.key !== 'string' || !payload.key.trim()) {
+      throw new Error('quote-prepare requires "key" (candidate URL).');
+    }
+    if (!requireGrowthRunLease(payload.runId, payload.sessionId || '')) {
+      throw new Error('quote-prepare requires runId and an active Growth Run lease.');
+    }
+    const grantRevision = payload.grantRevision ?? getGrowthOperatorDelegation()?.revision;
+    // The canonical text route also creates or refreshes the draft scaffold.
+    const queueItem = routeCandidate(payload.key, 'quote', { actor: 'agent', reason: payload.reason || 'quote-prepare' });
+    const draft = requireDraft(queueItem.draftId);
+    const selection = await selectWritingStrategyAsMissionAgent(queueItem.id, { grantRevision, draftId: draft.id });
+    const { generateDraftCandidate } = await import('./web_api.js');
+    requireGrowthRunLease(payload.runId, payload.sessionId || '');
+    const generated = await generateDraftCandidate(draft, { runId: payload.runId, sessionId: payload.sessionId });
+    requireGrowthRunLease(payload.runId, payload.sessionId || '');
+    result({ ...compactWriterGenerateResult(generated, payload.detail === true), writingStrategySelection: selection });
+    return;
+  }
+
   if (command === 'writer-packet') {
     const workflow = inspectWorkflow(payload.key);
     const pipeline = workflow.queueItem?.pipeline;
@@ -1921,7 +1942,7 @@ async function main() {
   if (command === 'scout') {
     const scoutModule = await import('./scout.js');
     const store = await import('./store.js');
-    const input = scoutModule.readScoutInput(store, { now: Date.now() });
+    const input = scoutModule.readScoutInput({ ...store, getXSignalWatchlist }, { now: Date.now() });
     const { pace, cards } = scoutModule.buildScoutCards({ ...input, limit: payload.limit });
     if (payload.paceOnly === true) {
       result({ generatedAt: input.now, pace, compact: true, detailHint: DETAIL_HINT });
@@ -3326,7 +3347,7 @@ async function main() {
     return;
   }
 
-  throw new Error('Usage: node agent_bridge.js <social-discover|social-status|social-list|social-claim|social-start|social-repost-menu-start|social-resolve|editorial-plan|editorial-refresh|editorial-recommendation|editorial-select|editorial-dismiss|editorial-add-source|editorial-outcomes|writing-strategy|writing-strategy-recommend|writing-strategy-select|learn-classify-published|ai-config|ai-runtimes|ai-select-default|ai-bind-role|x-for-you-ingest|x-signal-watchlist|x-signal-watchlist-update|ingest|inspect|create-draft|writer-generate|writer-packet|apply-writer-output|mission-approve|update-draft|queue|operator-status|topic-collect|topic-read|topic-brief-save|topic-brief-read|operator-readiness|operator-priority-set|agent-runtime-heartbeat|growth-run-begin|growth-run-status|growth-run-resume|growth-run-next|growth-run-finish|growth-focus|growth-focus-expand|publication-attempts|publication-attempt-send-start|publication-attempt-resolve|act-target-status|reply-generate|act|operator-lease-acquire|operator-lease-renew|operator-lease-release|operator-memory-review|schedule-next|schedule-inspect|browser-publish-claim|route|workflow|research|performance|analytics|analytics-record|growth-refresh|growth-next|measurements|experiments|experiment-create|experiment-assign|experiment-update|experiment-summary|learning|learning-refresh|learning-accept|learning-retire|decide|record-action|record-disposition|engage-next|engage-refresh|engage-draft|browser-reply-claim|engage-resolve|account-health|health-observe|health-under-the-hood|persona-tone|persona-tone-set|dynamic-expression|persona-model|persona-stances|persona-stance-record|behavior-select|relationship-targets|relationship-context|relationship-inspect|relationship-events|audience-sync|audience-review|audience> < JSON');
+  throw new Error('Usage: node agent_bridge.js <social-discover|social-status|social-list|social-claim|social-start|social-repost-menu-start|social-resolve|editorial-plan|editorial-refresh|editorial-recommendation|editorial-select|editorial-dismiss|editorial-add-source|editorial-outcomes|writing-strategy|writing-strategy-recommend|writing-strategy-select|learn-classify-published|ai-config|ai-runtimes|ai-select-default|ai-bind-role|x-for-you-ingest|x-signal-watchlist|x-signal-watchlist-update|ingest|inspect|create-draft|writer-generate|quote-prepare|writer-packet|apply-writer-output|mission-approve|update-draft|queue|operator-status|topic-collect|topic-read|topic-brief-save|topic-brief-read|operator-readiness|operator-priority-set|agent-runtime-heartbeat|growth-run-begin|growth-run-status|growth-run-resume|growth-run-next|growth-run-finish|growth-focus|growth-focus-expand|publication-attempts|publication-attempt-send-start|publication-attempt-resolve|act-target-status|reply-generate|act|operator-lease-acquire|operator-lease-renew|operator-lease-release|operator-memory-review|schedule-next|schedule-inspect|browser-publish-claim|route|workflow|research|performance|analytics|analytics-record|growth-refresh|growth-next|measurements|experiments|experiment-create|experiment-assign|experiment-update|experiment-summary|learning|learning-refresh|learning-accept|learning-retire|decide|record-action|record-disposition|engage-next|engage-refresh|engage-draft|browser-reply-claim|engage-resolve|account-health|health-observe|health-under-the-hood|persona-tone|persona-tone-set|dynamic-expression|persona-model|persona-stances|persona-stance-record|behavior-select|relationship-targets|relationship-context|relationship-inspect|relationship-events|audience-sync|audience-review|audience> < JSON');
 }
 
 // The compact projections above are importable for tests; the CLI only runs when

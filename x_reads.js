@@ -92,6 +92,9 @@ async function loadScraper({ dir, env }) {
 function slimPost(tweet, extendedText = null) {
   if (!tweet?.id) return null;
   const author = tweet.username || null;
+  const authorFollowers = tweet.authorFollowers ?? tweet.followersCount
+    ?? tweet.user?.followersCount ?? tweet.author?.followersCount ?? null;
+  const bookmarks = tweet.bookmarkCount ?? tweet.bookmarks ?? null;
   return {
     id: String(tweet.id),
     author,
@@ -104,6 +107,8 @@ function slimPost(tweet, extendedText = null) {
     replies: tweet.replies ?? null,
     reposts: tweet.retweets ?? null,
     views: tweet.views ?? null,
+    ...(Number.isInteger(authorFollowers) && authorFollowers >= 0 ? { authorFollowers } : {}),
+    ...(Number.isInteger(bookmarks) && bookmarks >= 0 ? { bookmarks } : {}),
     url: author ? `https://x.com/${author}/status/${tweet.id}` : `https://x.com/i/status/${tweet.id}`,
     ...(tweet.urls?.length ? { urls: [...tweet.urls] } : {}),
     ...(tweet.photos?.length ? { photos: tweet.photos.map(({ id, url, alt }) => ({ id, url, alt })) } : {}),

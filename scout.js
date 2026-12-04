@@ -6,6 +6,7 @@
 import { activityWindow, observedBreakout } from './growth_activity_policy.js';
 import { classifyContentStyle } from './growth_performance_learning.js';
 import { calculateSaturationPressure } from './health.js';
+import { classifyAuthorTier } from './relationship.js';
 import { extractViralStyleFeatures } from './viral_style.js';
 
 const MINUTE_MS = 60_000;
@@ -94,7 +95,7 @@ export function buildScoutCards(input = {}) {
   if (!Number.isFinite(now)) throw new Error('buildScoutCards requires a numeric now.');
   const limit = clampLimit(input.limit);
   const policy = input.productPolicy || undefined;
-  const window = activityWindow({ now, env: input.env || process.env, policy });
+  const window = activityWindow({ now, env: input.env || {}, policy });
   const ownHandle = String(input.ownHandle || SCOUT_DEFAULTS.ownHandle).replace(/^@/, '').toLowerCase();
   const attempts = input.attempts || [];
   const candidates = input.candidates || [];
@@ -103,6 +104,9 @@ export function buildScoutCards(input = {}) {
   // from readScoutInput; this function never reads the store or the clock itself.
   const activeConversations = Array.isArray(input.activeConversations) ? input.activeConversations : [];
   const authorContext = input.authorContext && typeof input.authorContext === 'object' ? input.authorContext : {};
+  const watchlistSet = new Set(input.watchlistHandles || []);
+  const ownerFollowers = input.audience?.observedFollowers ?? null;
+  const smallAccount = ownerFollowers == null || ownerFollowers < 1_000;
   // Per-author reply history inside the reporting window. Descriptive context for
   // the card; it never disqualifies a distinct source on its own.
   const replyAttemptsByAuthor = new Map();
@@ -123,11 +127,21 @@ export function buildScoutCards(input = {}) {
   const originalsLast24h = attempts.filter((a) => a.pipeline === 'original' && a.createdAt >= now - DAY_MS).length;
   const quotesLast24h = attempts.filter((a) => a.pipeline === 'quote' && a.createdAt >= now - DAY_MS).length;
   const lastMainFeedAt = latestAt(attempts.filter((a) => MAIN_FEED_PIPELINES.has(a.pipeline)).map((a) => a.createdAt));
+  const hoursSinceMainFeed = lastMainFeedAt == null ? null : (now - lastMainFeedAt) / 3_600_000;
+  const mainFeedNeeded = originalsLast24h + quotesLast24h === 0
+    && (hoursSinceMainFeed == null || hoursSinceMainFeed >= 36);
   const pace = {
     repliesLast24h,
     originalsLast24h,
     quotesLast24h,
     lastMainFeedAt,
+    mainFeedCue: {
+      needed: mainFeedNeeded,
+      hoursSinceMainFeed: hoursSinceMainFeed == null ? null : Math.round(hoursSinceMainFeed),
+      reason: mainFeedNeeded
+        ? 'No Original or Quote in 36h+; prioritize a Craft Quote or Proof Original so profile visitors see builder proof.'
+        : null,
+    },
     nextOriginalAt: null, // No timing or daily publication quota: retained for older consumers.
     policy: 'opportunity_led_with_rest_and_breakout_override',
     activity: { ...window,
@@ -138,7 +152,9 @@ export function buildScoutCards(input = {}) {
     lanes: policy?.lanes || null,
     contentInterests: policy?.editorial?.interests || null,
     learning: input.analysis ? { revision: input.analysis.revision, generatedAt: input.analysis.generatedAt,
-      recommendations: input.analysis.recommendations || [] } : null,
+      recommendations: input.analysis.recommendations || [],
+      ...(input.analysis.smallAccount?.digest ? { digest: input.analysis.smallAccount.digest } : {}),
+    } : null,
   };
 
   const replyCards = [];
@@ -184,6 +200,9 @@ export function buildScoutCards(input = {}) {
       + (topicWeight - 50) / 25;
     const authorKey = author.toLowerCase();
     const info = authorContext[authorKey] || null;
+    const authorFollowers = observed.authorFollowers ?? info?.followerCount ?? null;
+    const authorTier = classifyAuthorTier(authorFollowers);
+    const inWatchlist = Boolean(info?.inWatchlist || watchlistSet.has(authorKey));
     const attemptInfo = replyAttemptsByAuthor.get(authorKey) || null;
     const repliesLast24hToAuthor = attemptInfo ? attemptInfo.count : 0;
     const lastAttemptAtToAuthor = attemptInfo ? attemptInfo.latestAt : null;
@@ -198,6 +217,14 @@ export function buildScoutCards(input = {}) {
     if (CONTINUITY_STAGES.has(relationshipStage)) score += 0.6;
     if (saturationPressure != null && saturationPressure >= SATURATION_PENALTY_FLOOR) {
       score -= Math.min(1.8, (saturationPressure - 45) / 30);
+    }
+    if (smallAccount) {
+      if (inWatchlist) score += 1.2;
+      if (authorTier === 'tier_a_peer') score += 0.9;
+      if (authorTier === 'tier_b_connector') score += 0.6;
+      if (authorTier === 'tier_c_large' && !CONTINUITY_STAGES.has(relationshipStage)
+        && (observedReplies == null || observedReplies >= 15)) score -= 0.8;
+      if ((info?.ourReplies14d || 0) >= 3 && (info?.theirReplies14d || 0) === 0) score -= 1.5;
     }
     score = round3(score);
     replyCards.push({
@@ -216,6 +243,7 @@ export function buildScoutCards(input = {}) {
       url,
       tweetId,
       author,
+      authorTier,
       text: String(candidate.text || '').slice(0, SCOUT_DEFAULTS.textLimit),
       metrics: {
         viewsPerHour: Math.round(viewsPerHour),
@@ -230,6 +258,9 @@ export function buildScoutCards(input = {}) {
       score,
       relationshipContext: {
         relationshipStage,
+        authorFollowers,
+        authorTier,
+        inWatchlist,
         saturationPressure,
         saturationBand: info?.saturationBand ?? null,
         repliesLast24hToAuthor,
@@ -311,10 +342,19 @@ export function buildScoutCards(input = {}) {
 // Gathers buildScoutCards input from the store. Read-only: no inserts, updates or sends.
 export function readScoutInput(store, { now = Date.now() } = {}) {
   const ownHandle = String(process.env.X_ACCOUNT || SCOUT_DEFAULTS.ownHandle).replace(/^@/, '');
+  const env = {
+    X_GROWTH_OWNER_TIMEZONE: process.env.X_GROWTH_OWNER_TIMEZONE,
+    X_GROWTH_SLEEP_START: process.env.X_GROWTH_SLEEP_START,
+    X_GROWTH_SLEEP_END: process.env.X_GROWTH_SLEEP_END,
+  };
   const productPolicy = store.getGrowthProductPolicy();
   const audience = store.getGrowthProductPolicyView().audience;
   const analysis = store.getGrowthPerformanceAnalysis();
   const lastForYouObservationAt = store.getDiscoverSnapshot('x_for_you').fetchedAt;
+  const watchlistTargets = typeof store.getXSignalWatchlist === 'function'
+    ? store.getXSignalWatchlist()?.targets || [] : [];
+  const watchlistHandles = watchlistTargets.filter((target) => target.enabled !== false)
+    .map((target) => String(target.username || '').trim().replace(/^@/, '').toLowerCase()).filter(Boolean);
   const candidates = store.listCandidates({ source: 'x', sort: 'recent', limit: SCOUT_DEFAULTS.candidateReadLimit })
     .map((candidate) => {
       const url = candidate.url || candidate.key;
@@ -390,19 +430,28 @@ export function readScoutInput(store, { now = Date.now() } = {}) {
   // Relationship stage and measured one-way saturation per distinct source author.
   // An untracked author is an ordinary discovery state, not a negative signal.
   const ownKey = ownHandle.toLowerCase();
-  const authorKeys = [...new Set(candidates
-    .map((candidate) => parseStatusUrl(candidate.url || candidate.key).author.toLowerCase())
-    .filter((author) => author && author !== ownKey))];
+  const observedFollowersByAuthor = new Map();
+  for (const candidate of candidates) {
+    const author = parseStatusUrl(candidate.url || candidate.key).author.toLowerCase();
+    if (author && author !== ownKey && observedFollowersByAuthor.get(author) == null) {
+      observedFollowersByAuthor.set(author, candidate.observedMetrics?.authorFollowers ?? null);
+    }
+  }
   const authorContext = {};
-  for (const author of authorKeys) {
+  for (const [author, authorFollowers] of observedFollowersByAuthor) {
     const profile = typeof store.getRelationshipProfile === 'function' ? store.getRelationshipProfile(author) : null;
     const events = typeof store.listRelationshipEvents === 'function'
       ? store.listRelationshipEvents(author, { limit: 200 }) : [];
+    const recentEvents = events.filter((event) => event.occurredAt >= now - 14 * DAY_MS && event.occurredAt <= now);
     const sat = (profile || events.length)
       ? calculateSaturationPressure({ ...(profile || {}), username: author }, events, { now })
       : null;
     authorContext[author] = {
       relationshipStage: profile?.relationshipStage || 'untracked',
+      followerCount: profile?.followerCount ?? profile?.scoreExplanation?.reach?.followerCount ?? authorFollowers,
+      inWatchlist: watchlistHandles.includes(author),
+      ourReplies14d: recentEvents.filter((event) => event.eventType === 'our_reply').length,
+      theirReplies14d: recentEvents.filter((event) => event.eventType === 'target_reply').length,
       saturationPressure: sat ? sat.pressure : null,
       saturationBand: sat ? sat.band : null,
       lastTargetResponseAt: profile?.lastTargetResponseAt ?? sat?.details?.inputs?.lastTargetResponseAt ?? null,
@@ -410,7 +459,7 @@ export function readScoutInput(store, { now = Date.now() } = {}) {
     };
   }
 
-  return { now, ownHandle, candidates, inspirationCandidates, attempts,
-    activeConversations, authorContext,
+  return { now, ownHandle, env, candidates, inspirationCandidates, attempts,
+    activeConversations, authorContext, watchlistHandles,
     productPolicy, audience, analysis, lastForYouObservationAt };
 }
