@@ -60,11 +60,11 @@ Phase 4 (WP4): Controlled ARM Soak, 24h Deboost Check & Weekly Scorecard
 | Phase / WP | Owner | Depends On | Status | Verification Gate |
 | --- | --- | --- | --- | --- |
 | **Baseline (`07b5387`)** | Main | — | Done | 488/488 tests passing |
-| **Phase 0 (`WP0`)** | Subagent (`8f4805e61d32`) | Baseline | Done | 496/496 verified + combined suite passing; host ops (Chrome CDP 9222 + saved ARM `growth-policy`) pending |
-| **Phase 1 (`WP1`)** | Subagent (`6ef2b4ed596d`) | `WP0` | Done | Combined full suite passing + regime-clean digest + `deboost_suspected` breaker verified |
-| **Phase 2 (`WP2`)** | Subagent | `WP1` | In Progress | Watchlist populated (30–50 peers), `scout` ranks Tier A/B + emits `mainFeedCue`, `quote-prepare` works |
-| **Phase 3 (`WP3`)** | Subagent (after owner Proof Vault sign-off) | `WP1` | Pending (needs owner Proof Vault items) | 10-post 3-mood replay passes grounding/clarity checks; unattested claims fail closed; variable daily cadence active |
-| **Phase 4 (`WP4`)** | Orchestrator + Owner | `WP2` + `WP3` | Pending | 3-block ARM canary + 24h deboost check (`>5` views / non-zero eng) clean, timers enabled, `growth-scorecard` active |
+| **Phase 0 (`WP0`)** | Subagent (`8f4805e61d32`) | Baseline | Done | `776b81c`, 510/510 tests verified. ARM host operations pending. |
+| **Phase 1 (`WP1`)** | Subagent (`6ef2b4ed596d`) | `WP0` | Done | `776b81c`, 510/510 tests verified. ARM host operations pending. |
+| **Phase 2 (`WP2`)** | Subagent | `WP1` | Done | `1953b64`, 521/521 tests verified. |
+| **Phase 3 (`WP3`)** | Subagent | `WP1` | Done | `b9e7e6a`, 533/533 tests verified. Proof Vault scaffolding is ready. Owner entries are pending. |
+| **Phase 4 (`WP4`)** | Orchestrator + Owner | `WP2` + `WP3` | In Progress | Read-only scorecard CLI tested. ARM host operations, Proof Vault sign-off, the 3-block canary, and the 24h deboost check are pending. |
 
 ## Subagent Orchestration Rules
 

@@ -531,8 +531,16 @@ function parseWatchlistState() {
   }
 }
 
-export function getXSignalWatchlist() {
-  const state = parseWatchlistState();
+function watchTargetTimestamps(target) {
+  const timestamps = {};
+  for (const key of ['addedAt', 'refreshedAt', 'updatedAt']) {
+    if (Number.isFinite(target[key]) && target[key] > 0) timestamps[key] = target[key];
+  }
+  return timestamps;
+}
+
+// Existing watchlist consumers use the compact target shape.
+function projectWatchlist(state, includeTimestamps) {
   return {
     revision: Number.isFinite(state.revision) ? state.revision : 0,
     updatedAt: Number.isFinite(state.updatedAt) && state.updatedAt > 0 ? state.updatedAt : null,
@@ -540,8 +548,13 @@ export function getXSignalWatchlist() {
       username: normalizeXUsername(target.username),
       enabled: target.enabled !== false,
       note: String(target.note || ''),
+      ...(includeTimestamps ? watchTargetTimestamps(target) : {}),
     })),
   };
+}
+
+export function getXSignalWatchlist({ includeTimestamps = false } = {}) {
+  return projectWatchlist(parseWatchlistState(), includeTimestamps);
 }
 
 function validateWatchTargets(value) {
@@ -558,20 +571,34 @@ function validateWatchTargets(value) {
       username,
       enabled: target.enabled !== false,
       note: String(target.note || '').trim(),
+      ...watchTargetTimestamps(target),
     };
   });
 }
 
-export function updateXSignalWatchlist({ targets } = {}) {
+export function updateXSignalWatchlist({ targets } = {}, { includeTimestamps = false } = {}) {
   const normalizedTargets = validateWatchTargets(targets);
   return runStoreTransaction(() => {
     const current = parseWatchlistState();
+    const previousTargets = new Map();
+    for (const target of current.targets) {
+      try {
+        previousTargets.set(normalizeXUsername(target?.username), watchTargetTimestamps(target));
+      } catch {
+        // A valid update can replace malformed stored targets.
+      }
+    }
+    const updatedAt = Date.now();
     const next = {
       revision: Math.max(0, Number(current.revision || 0)) + 1,
-      updatedAt: Date.now(),
-      targets: normalizedTargets,
+      updatedAt,
+      targets: normalizedTargets.map((target) => {
+        const previous = previousTargets.get(target.username);
+        if (!previous) return { ...target, addedAt: target.addedAt ?? updatedAt };
+        return { ...previous, ...target, addedAt: previous.addedAt ?? target.addedAt, refreshedAt: updatedAt };
+      }),
     };
     setAppState(X_SIGNAL_WATCHLIST_STATE_KEY, JSON.stringify(next));
-    return next;
+    return projectWatchlist(next, includeTimestamps);
   });
 }

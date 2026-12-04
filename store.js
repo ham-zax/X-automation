@@ -106,8 +106,11 @@ const GROWTH_OPERATOR_MEMORY_REVIEW_STATE_KEY = 'growth_operator_memory_review';
 const GROWTH_OPERATOR_MEMORY_REVIEW_RESULTS = new Set(['browser_updated', 'x_content_candidate_added', 'both_updated', 'no_update_needed']);
 const LEGACY_DISCOVER_KIND = Object.freeze({ x_latest: 'x', x_momentum: 'viral', github_trending: 'github', hn_top: 'hn' });
 
-const db = new DatabaseSync(DB_FILE);
-db.exec('PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL;');
+// The bridge imports the store before dispatching its command.
+const readOnlyScorecard = process.argv[2] === 'growth-scorecard'
+  && path.resolve(process.argv[1] || '') === path.join(MODULE_DIR, 'agent_bridge.js');
+const db = new DatabaseSync(DB_FILE, { readOnly: readOnlyScorecard });
+db.exec('PRAGMA busy_timeout = 3000;');
 
 export function getStoreHealth() {
   const accessible = db.prepare('SELECT 1 AS ready').get().ready === 1;
@@ -148,8 +151,10 @@ export function runStoreTransaction(operation) {
 }
 
 // Serialize and atomically apply startup migrations across bridge/server processes.
-db.exec('BEGIN IMMEDIATE');
-try {
+if (!readOnlyScorecard) {
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('BEGIN IMMEDIATE');
+  try {
 db.exec(`
   CREATE TABLE IF NOT EXISTS owner_request_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1022,25 +1027,28 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_queue_experiment_variant ON queue_items(experiment_variant_id, updated_at DESC);
 `);
 
-  db.exec('COMMIT');
-} catch (error) {
-  if (db.isTransaction) db.exec('ROLLBACK');
-  throw error;
+    db.exec('COMMIT');
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 const NICHE_PROFILE_STATE_KEY = 'niche_profile:v1';
 const NICHE_PROFILE_REVISION_STATE_KEY = 'niche_profile_revision:v1';
-const storedNicheProfile = db.prepare('SELECT value FROM app_state WHERE key = ?').get(NICHE_PROFILE_STATE_KEY)?.value;
-if (storedNicheProfile) {
-  try {
-    const parsed = JSON.parse(storedNicheProfile);
-    setActiveNicheProfile(parsed.profile || parsed);
-  } catch {
-    setActiveNicheProfile(getDefaultNicheProfile());
+if (!readOnlyScorecard) {
+  const storedNicheProfile = db.prepare('SELECT value FROM app_state WHERE key = ?').get(NICHE_PROFILE_STATE_KEY)?.value;
+  if (storedNicheProfile) {
+    try {
+      const parsed = JSON.parse(storedNicheProfile);
+      setActiveNicheProfile(parsed.profile || parsed);
+    } catch {
+      setActiveNicheProfile(getDefaultNicheProfile());
+    }
   }
-}
-if (!db.prepare('SELECT value FROM app_state WHERE key = ?').get(NICHE_PROFILE_REVISION_STATE_KEY)) {
-  db.prepare('INSERT INTO app_state(key, value) VALUES (?, ?)').run(NICHE_PROFILE_REVISION_STATE_KEY, '1');
+  if (!db.prepare('SELECT value FROM app_state WHERE key = ?').get(NICHE_PROFILE_REVISION_STATE_KEY)) {
+    db.prepare('INSERT INTO app_state(key, value) VALUES (?, ?)').run(NICHE_PROFILE_REVISION_STATE_KEY, '1');
+  }
 }
 
 export function getNicheProfileRevision() {
@@ -1109,7 +1117,7 @@ function decodeCandidate(row) {
   };
 }
 
-const upsertCandidateStatement = db.prepare(`
+const upsertCandidateStatement = readOnlyScorecard ? null : db.prepare(`
   INSERT INTO candidates (
     key, source, title, text, url, score, niche_score, niche_tags, matched_keywords,
     niche_profile_revision, niche_classifier_version, niche_classified_at,
@@ -1173,7 +1181,7 @@ export function upsertCandidates(candidates = [], { saved = false } = {}) {
   });
 }
 
-const rescoreCandidateStatement = db.prepare(`UPDATE candidates SET
+const rescoreCandidateStatement = readOnlyScorecard ? null : db.prepare(`UPDATE candidates SET
   niche_score = ?, niche_tags = ?, matched_keywords = ?,
   niche_profile_revision = ?, niche_classifier_version = ?, niche_classified_at = ?
   WHERE key = ?`);
@@ -1800,6 +1808,18 @@ export function listPublicationAttempts({ state = null, states = null, queueItem
   params.push(Math.max(1, Math.min(500, Number(limit || 100))));
   return db.prepare(`SELECT * FROM publication_attempts ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
     ORDER BY created_at ${oldestFirst ? 'ASC' : 'DESC'}, id ${oldestFirst ? 'ASC' : 'DESC'} LIMIT ?`).all(...params).map(decodePublicationAttempt);
+}
+
+export function readPublishedAttempts({ since, until, limit = 10_000 }) {
+  return db.prepare(`SELECT a.* FROM publication_attempts a
+    WHERE a.state = 'confirmed_published' AND NULLIF(a.output_tweet_id, '') IS NOT NULL
+      AND COALESCE((
+        SELECT NULLIF(p.published_at, 0) FROM post_metrics p
+        WHERE p.tweet_id = a.output_tweet_id AND p.captured_at BETWEEN ? AND ?
+        ORDER BY p.captured_at DESC LIMIT 1
+      ), NULLIF(a.send_started_at, 0), a.created_at) BETWEEN ? AND ?
+    ORDER BY a.created_at DESC, a.id DESC LIMIT ?`)
+    .all(since, until, since, until, Math.max(1, Math.min(10_000, limit))).map(decodePublicationAttempt);
 }
 
 export function listLegacyUnprovenNotSentAttempts({ limit = 100 } = {}) {
@@ -4119,7 +4139,7 @@ function relationshipNeedsAudienceRefresh(profile, audience) {
     || Boolean(profile.youFollow) !== Boolean(audience.youFollow);
 }
 
-const upsertRelationshipProfileStatement = db.prepare(`INSERT INTO relationship_profiles(
+const upsertRelationshipProfileStatement = readOnlyScorecard ? null : db.prepare(`INSERT INTO relationship_profiles(
   username, display_name, bio, classes_json, primary_topics_json, matched_keywords_json,
   topic_fit, audience_overlap, conversation_quality, reply_visibility, relationship_potential,
   reach_modifier, target_score, relevance_score, customer_density, authority_score,
@@ -4190,6 +4210,12 @@ export function listRelationshipProfiles({ className, stage, minTargetScore = 0,
     .filter((profile) => !stage || profile.relationshipStage === stage)
     .sort((left, right) => right.targetScore - left.targetScore || right.lastScoredAt - left.lastScoredAt)
     .slice(0, maxRows);
+}
+
+export function readRelationshipProfiles({ limit = 100 } = {}) {
+  return db.prepare(`SELECT * FROM relationship_profiles
+    ORDER BY target_score DESC, last_scored_at DESC, username LIMIT ?`)
+    .all(Math.max(1, Math.min(10_000, Number(limit || 100)))).map(decodeRelationshipProfile);
 }
 
 export function getRelationshipSummary() {
@@ -4273,11 +4299,14 @@ function allRelationshipEvents(username) {
     .all(normalizeRelationshipUsername(username)).map(decodeRelationshipEvent);
 }
 
-export function listRelationshipEvents(username, { limit = 100 } = {}) {
+export function listRelationshipEvents(username, { until = null, limit = 100 } = {}) {
   const normalized = normalizeRelationshipUsername(username);
   if (!normalized) throw new DomainValidationError('relationship event username is required.');
-  return db.prepare('SELECT * FROM relationship_events WHERE username = ? ORDER BY occurred_at DESC, id DESC LIMIT ?')
-    .all(normalized, Math.max(1, Math.min(1000, Number(limit || 100)))).map(decodeRelationshipEvent);
+  const maxRows = Math.max(1, Math.min(until == null ? 1000 : 10_000, Number(limit || 100)));
+  const untilClause = until == null ? '' : ' AND occurred_at <= ?';
+  const end = until == null ? [] : [until];
+  return db.prepare(`SELECT * FROM relationship_events WHERE username = ?${untilClause}
+    ORDER BY occurred_at DESC, id DESC LIMIT ?`).all(normalized, ...end, maxRows).map(decodeRelationshipEvent);
 }
 
 // Unlike getRelationshipProfile(), this reader never hydrates a profile from
@@ -7692,4 +7721,4 @@ function migrateLegacyFiles() {
   setAppState('legacy_migrated', '1');
 }
 
-migrateLegacyFiles();
+if (!readOnlyScorecard) migrateLegacyFiles();
