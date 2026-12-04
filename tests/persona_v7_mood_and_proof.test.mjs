@@ -54,12 +54,21 @@ function assertUngrounded(input, options = {}) {
   assert.ok(gates.failures.some(item => item.code === 'OWNER_EXPERIENCE_UNGROUNDED'), JSON.stringify(gates.failures));
 }
 
-test('v7 exposes the empty owner Proof Vault and preserves legacy provenance', () => {
+test('v7 exposes the owner Proof Vault and preserves legacy provenance', () => {
   const model = persona.getActivePersonaModel();
   assert.equal(model.version, 'hamza-v7-builder-proof');
   assert.equal(model.schemaVersion, 1);
   const sandbox = model.technicalProvenanceSandbox;
-  assert.deepEqual(sandbox.proofVault, { verifiedStack: [], verifiedPublicWork: [], verifiedLessons: [] });
+  assert.ok(Array.isArray(sandbox.proofVault.verifiedStack) && sandbox.proofVault.verifiedStack.length >= 1);
+  assert.ok(Array.isArray(sandbox.proofVault.verifiedPublicWork) && sandbox.proofVault.verifiedPublicWork.length >= 1);
+  assert.ok(Array.isArray(sandbox.proofVault.verifiedLessons) && sandbox.proofVault.verifiedLessons.length >= 1);
+  for (const entry of sandbox.proofVault.verifiedPublicWork) {
+    assert.equal(entry.maxFrequency, '1_in_15_posts');
+    assert.equal(entry.visibility, 'public');
+    assert.match(entry.url, /^https:\/\//);
+  }
+  const liveStack = sandbox.proofVault.verifiedStack[0];
+  assert.equal(evaluateDraftGates(draft(liveStack.fact, [liveStack.id]), candidate).passed, true);
   for (const key of ['verifiedTools', 'verifiedOwnerExperiences', 'verifiedResults', 'verifiedFailures']) {
     assert.deepEqual(sandbox[key], []);
   }

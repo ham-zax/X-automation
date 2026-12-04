@@ -200,11 +200,29 @@
     "verifiedResults": [],
     "verifiedFailures": [],
     "proofVault": {
-      "verifiedStack": [],
-      "verifiedPublicWork": [],
-      "verifiedLessons": []
+      "verifiedStack": [
+        { "id": "stack_ts_react", "fact": "I build UIs with TypeScript and React." },
+        { "id": "stack_node_sqlite", "fact": "I use Node.js and SQLite for local-first tools." },
+        { "id": "stack_linux_systemd", "fact": "I run Linux services with systemd." },
+        { "id": "stack_mcp_agents", "fact": "I build MCP servers and coding-agent tools." }
+      ],
+      "verifiedPublicWork": [
+        {
+          "id": "work_satori",
+          "fact": "I built Satori, an open-source MCP server for codebase search.",
+          "url": "https://github.com/ham-zax/satori",
+          "maxFrequency": "1_in_15_posts",
+          "visibility": "public"
+        }
+      ],
+      "verifiedLessons": [
+        { "id": "lesson_tool_scoping", "fact": "I've found tight tool scoping beats giant prompts for coding agents." },
+        { "id": "lesson_single_node", "fact": "I've seen SQLite outlast premature distributed setups on small teams." },
+        { "id": "lesson_ui_latency", "fact": "I care more about crisp UI latency than flashy abstractions." },
+        { "id": "lesson_browser_fragility", "fact": "I've learned to verify DOM state before and after browser clicks." }
+      ]
     },
-    "policy": "Only the owner can add Proof Vault entries. Each entry has a unique non-empty id and an exact, public-ready, owner-attested sentence in fact. verifiedStack records tools the owner uses. verifiedLessons records lessons the owner endorses. verifiedPublicWork also requires a public URL and maxFrequency set to 1_in_15_posts. Exclude private and unlisted projects. Mention verified public work at most once in any 15 posts, only when directly relevant, and never as a pitch. Cite the applicable ids in proofVaultIds and preserve the attested wording for first-person factual claims. Discuss general tools, models, and engineering tradeoffs freely."
+    "policy": "Only the owner edits Proof Vault entries (unique id + exact attested fact sentence). verifiedPublicWork requires a public URL and maxFrequency 1_in_15_posts; mention at most once per 15 posts, only when relevant, never as a pitch. Exclude private and unlisted projects. Cite matching ids in proofVaultIds for first-person claims; discuss general tools and tradeoffs freely."
   },
   "knownUnknowns": [
     "Unstated personal work history, private setup, and projects outside verifiedPublicWork",
