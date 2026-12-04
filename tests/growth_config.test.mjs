@@ -67,7 +67,7 @@ test('invalid YAML fails closed and no config preserves environment selection', 
   assert.equal(growthRoleConfig('writer', {}), null);
 });
 
-test('the committed ARM config runs the claive Pi engine at max: paid DeepSeek for the operator, free DeepSeek for every role', () => {
+test('the committed ARM config uses Mistral DeepSeek at max on Pi for the operator and every role', () => {
   const file = path.join(root, 'ops/systemd/arm/growth-agent.yaml');
   const env = { X_GROWTH_CONFIG_FILE: file };
   const config = loadGrowthConfig({ env });
@@ -91,7 +91,7 @@ test('the committed ARM config runs the claive Pi engine at max: paid DeepSeek f
     const roleConfig = growthRoleConfig(role, env);
     assert.equal(roleConfig.sourceRole, role, role);
     assert.equal(roleConfig.runtime, 'pi', role);
-    assert.equal(roleConfig.model, 'opencode2api/deepseek-v4.1-flash-free', role);
+    assert.equal(roleConfig.model, 'mistral/deepseek-v4-1-flash-1017', role);
     assert.equal(roleConfig.reasoning, 'max', role);
     assert.equal(roleConfig.fallback, undefined, `${role} must not configure a fallback`);
   }

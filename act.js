@@ -306,9 +306,43 @@ function normalizeComposerText(value) {
     .toLowerCase();
 }
 
+function composerTextboxContent(snapshot) {
+  const plain = /^\s*textbox:[ \t]*([\s\S]*)$/i.exec(snapshot);
+  if (plain) return plain[1];
+
+  // The dialog can render unrelated text beside the composer. Read only the
+  // indented descendants of the textbox when the snapshot exposes its subtree.
+  const lines = snapshot.split(/\r?\n/);
+  const textbox = /^([ \t]*)- textbox(?:[ \t]+"(?:\\.|[^"\\])*")?(?:[ \t]+\[[^\]]+\])*(?:[ \t]+hint="(?:\\.|[^"\\])*")?[ \t]*(?::[ \t]*(.*))?$/i;
+  const start = lines.findIndex(line => textbox.test(line));
+  if (start < 0) return null;
+
+  const [, indent, value] = textbox.exec(lines[start]);
+  const parts = value ? [value] : [];
+  for (const line of lines.slice(start + 1)) {
+    if (!line.trim()) continue;
+    if (line.search(/\S/) <= indent.length) break;
+    const node = line.trim();
+    const inline = /^- [a-z]+:[ \t]*(.+)$/i.exec(node);
+    if (inline) {
+      parts.push(inline[1]);
+      continue;
+    }
+    const named = /^- [a-z]+ "((?:\\.|[^"\\])*)"(?:[ \t]+\[[^\]]+\])*(?:[ \t]+hint="(?:\\.|[^"\\])*")?$/i.exec(node);
+    if (named) parts.push(named[1].replace(/\\(["\\])/g, '$1'));
+  }
+  return parts.join(' ');
+}
+
 export function composerPrefillMatches(snapshot, expectedText) {
   const expected = normalizeComposerText(expectedText);
   if (!expected) return false;
+  const textboxContent = composerTextboxContent(String(snapshot || ''));
+  if (textboxContent !== null) {
+    const observed = normalizeComposerText(textboxContent);
+    return observed === expected
+      || observed.replace(/ https:\/\/(?:x|twitter)\.com\/\w+\/status\/\d+(?:[?#]\S*)?$/, '') === expected;
+  }
   const observed = normalizeComposerText(snapshot);
   if (!observed) return false;
   // The complete approved text must be present. A prefix match would accept a
@@ -328,6 +362,15 @@ export function composerPrefillMatches(snapshot, expectedText) {
     cursor = at + line.length;
   }
   return true;
+}
+
+export function replyContextReady(snapshot, { action, targetAuthor = '', targetSnippet = '' } = {}) {
+  if (action !== 'reply' || !targetAuthor) return true;
+  const snapshotLower = String(snapshot ?? '').toLowerCase();
+  const authorLower = String(targetAuthor).replace(/^@/, '').toLowerCase();
+  return snapshotLower.includes('replying')
+    || Boolean(authorLower && snapshotLower.includes(authorLower))
+    || Boolean(targetSnippet && snapshotLower.includes(String(targetSnippet).slice(0, 30).toLowerCase()));
 }
 
 function accountHandle() {
@@ -495,34 +538,29 @@ async function runComposerSend({ intentUrl, expectedText, action, targetAuthor =
   // Re-observe only: no typing, clicking, or retrying a public mutation here.
   let observed;
   let snapshot = '';
+  const replyContext = { action, targetAuthor, targetSnippet };
   for (const readDelayMs of [1500, 1250, 1250, 1250]) {
     await env.sleep(readDelayMs);
     observed = await env.observe(tab, 'full');
     snapshot = snapshotText(observed);
-    if (composerPrefillMatches(snapshot, expectedText)) break;
+    if (composerPrefillMatches(snapshot, expectedText) && replyContextReady(snapshot, replyContext)) break;
   }
-  // Under load the intent dialog mounts before its composer textbox hydrates, so the
-  // prefill is still absent after the first four polls. Keep observing read-only.
-  if (!composerPrefillMatches(snapshot, expectedText) && !findTextboxRef(observed)) {
+  // The intent dialog can appear before the textbox or reply context hydrates.
+  const prefillMatches = composerPrefillMatches(snapshot, expectedText);
+  if ((!prefillMatches && !findTextboxRef(observed))
+      || (prefillMatches && !replyContextReady(snapshot, replyContext))) {
     for (let poll = 0; poll < 3; poll++) {
       await env.sleep(1500);
       observed = await env.observe(tab, 'full');
       snapshot = snapshotText(observed);
-      if (composerPrefillMatches(snapshot, expectedText)) break;
+      if (composerPrefillMatches(snapshot, expectedText) && replyContextReady(snapshot, replyContext)) break;
     }
   }
   if (!composerPrefillMatches(snapshot, expectedText)) {
     return notSent('composer_prefill_mismatch', 'mutation_not_dispatched', 'Composer prefill does not match the approved text; no click was attempted.', tab, { intentUrl, snapshotExcerpt: snapshot.slice(0, 800) });
   }
-  const snapshotLower = snapshot.toLowerCase();
-  if (action === 'reply' && targetAuthor) {
-    const authorLower = String(targetAuthor).replace(/^@/, '').toLowerCase();
-    const hasContext = snapshotLower.includes('replying')
-      || (authorLower && snapshotLower.includes(authorLower))
-      || (targetSnippet && snapshotLower.includes(String(targetSnippet).slice(0, 30).toLowerCase()));
-    if (!hasContext) {
-      return notSent('reply_context_unverified', 'mutation_not_dispatched', 'Composer does not show the reply context for the target; no click was attempted.', tab, { intentUrl, snapshotExcerpt: snapshot.slice(0, 800) });
-    }
+  if (!replyContextReady(snapshot, replyContext)) {
+    return notSent('reply_context_unverified', 'mutation_not_dispatched', 'Composer does not show the reply context for the target; no click was attempted.', tab, { intentUrl, snapshotExcerpt: snapshot.slice(0, 800) });
   }
   const postRef = findSendButtonRef(observed);
   if (!postRef) {

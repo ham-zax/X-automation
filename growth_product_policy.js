@@ -5,13 +5,13 @@ import { DomainValidationError } from './errors.js';
 export const DEFAULT_GROWTH_POLICY = Object.freeze({
   version: 1,
   activity: {
-    timeZone: 'Asia/Kolkata', sleepStart: '01:00', sleepEnd: '06:00',
+    timeZone: 'Asia/Kolkata', sleepStart: '01:00', sleepEnd: '08:30',
     discoveryIntervalMinutes: 5,
   },
   lanes: {
-    reply: { enabled: true, priority: 90, editorialMinimum: 0, dailyLimit: null },
-    quote: { enabled: true, priority: 55, editorialMinimum: 65, dailyLimit: null },
-    original: { enabled: true, priority: 35, editorialMinimum: 80, dailyLimit: null },
+    reply: { enabled: true, priority: 90, editorialMinimum: 0, dailyLimit: 15 },
+    quote: { enabled: true, priority: 55, editorialMinimum: 65, dailyLimit: 2 },
+    original: { enabled: true, priority: 35, editorialMinimum: 80, dailyLimit: 2 },
   },
   social: {
     follow: { enabled: true, maxPer24Hours: 4, minimumObservedPosts: 2, preference: 80 },
@@ -22,7 +22,7 @@ export const DEFAULT_GROWTH_POLICY = Object.freeze({
     // These are topic preferences, not a restrictive whitelist.
     interests: { code_demos: 90, ai_breakthroughs: 90, tool_discoveries: 85,
       builder_lessons: 80, industry_commentary: 55 },
-    voiceGuidance: 'Write like a battle-tested senior frontend and systems engineer on X — sharp on state boundaries, UI/render craft, tail latency, and failure modes, with real situational range (curious shop-talk, deadpan wit, or dry sarcasm on hype/slop). Never arrogant toward honest builders, never personally abusive, and never mention personal projects.',
+    voiceGuidance: 'Approachable frontend and systems developer speaking plain everyday English — natural peer reactions, clear technical taste, zero source parroting, zero cryptic riddles, no uninvited launch audits, and never mention personal projects.',
     prioritizeReplies: true,
   },
   breakthrough: {

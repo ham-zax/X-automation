@@ -14,9 +14,10 @@ follower-value explanation is requested from a Reply writer. Originals, Quotes
 and Threads retain the full Writer format described below.
 
 The structured Writer and attached/direct operator use the same Reply text.
-Reply v2 writes two candidates and checks each against all 16 rules from the
-owner-selected GLM prompt. `replyReview` stores candidates, numbered checks and
-selection. Only `finalText` is public. Both run in the same Writer call.
+Reply v2 writes two candidates and evaluates four boolean checks in one Writer
+call. `replyReview` stores the candidates, selection, and checks (`fitsMoment`,
+`groundedFacts`, `notParrotingSource`, and `naturalClarity`). Only `finalText`
+is public.
 These self-checks do not replace existing independent review requirements.
 Existing approval, duplicate, health, claim and uncertain-send rules still apply.
 The direct `act` path does not gain an independent Writer review from this change.

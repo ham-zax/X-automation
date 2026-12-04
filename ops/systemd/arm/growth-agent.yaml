@@ -37,34 +37,34 @@ operator:
   cdpPort: '9222'
   windowMinutes: 12
 
-# Roles: free DeepSeek V4.1 Flash. These are single-shot writing and review
-# calls, where the free endpoint's slower latency stays inside the block budget.
+# All roles use the healthy Mistral DeepSeek V4.1 Flash endpoint
+# (mistral/deepseek-v4-1-flash-1017). The free proxy has been unreliable.
 roles:
   continuous_scan:
     runtime: pi
-    model: opencode2api/deepseek-v4.1-flash-free
+    model: mistral/deepseek-v4-1-flash-1017
     reasoning: max
   editorial_scan:
     runtime: pi
-    model: opencode2api/deepseek-v4.1-flash-free
+    model: mistral/deepseek-v4-1-flash-1017
     reasoning: max
   editorial_final:
     runtime: pi
-    model: opencode2api/deepseek-v4.1-flash-free
+    model: mistral/deepseek-v4-1-flash-1017
     reasoning: max
   audience_review:
     runtime: pi
-    model: opencode2api/deepseek-v4.1-flash-free
+    model: mistral/deepseek-v4-1-flash-1017
     reasoning: max
   writer:
     runtime: pi
-    model: opencode2api/deepseek-v4.1-flash-free
+    model: mistral/deepseek-v4-1-flash-1017
     reasoning: max
   reply_writer:
     runtime: pi
-    model: opencode2api/deepseek-v4.1-flash-free
+    model: mistral/deepseek-v4-1-flash-1017
     reasoning: max
   content_review:
     runtime: pi
-    model: opencode2api/deepseek-v4.1-flash-free
+    model: mistral/deepseek-v4-1-flash-1017
     reasoning: max

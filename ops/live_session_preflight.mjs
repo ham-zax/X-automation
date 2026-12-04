@@ -1,6 +1,6 @@
 // Live session preflight. Decides, before any browser tab or reasoning child is
-// allocated, whether this wall-clock block has work worth a session. Every check
-// is deterministic and local: no browser, no LLM, no public mutation.
+// allocated, whether this wall-clock block has work worth a session. It uses
+// local state and read-only HTTP, without a browser, LLM or public mutation.
 //
 // Order matters. An unfinished publication or social attempt outranks rest,
 // health and idle gates: an uncertain send must be reconciled before anything
@@ -10,6 +10,8 @@ const UNFINISHED_SOCIAL_STATES = Object.freeze(['claimed', 'mutation_started', '
 const UNFINISHED_SOCIAL_STATE_SET = new Set(UNFINISHED_SOCIAL_STATES);
 const SOCIAL_ATTEMPT_LIMIT = 200;
 const DEFAULT_MIN_REMAINING_BLOCK_MS = 75_000;
+const POST_METRIC_REFRESH_INTERVAL_MS = 6 * 3_600_000;
+const POST_METRIC_REFRESH_STATE_KEY = 'post_metrics_xread_last_at';
 const ABANDONED_RUN_DETAIL = 'Closed abandoned active run with expired lease and zero unfinished attempts before new session.';
 const EXITED_SESSION_DETAIL = 'Session exited abnormally with zero unfinished attempts.';
 
@@ -17,7 +19,7 @@ const EXITED_SESSION_DETAIL = 'Session exited abnormally with zero unfinished at
 // tests can drive every branch without opening SQLite or the network.
 async function loadDefaultDeps() {
   const [store, operatorLease, publicationReconciliation, socialEngagement, growthRun,
-    discoverySchedule, growthConfig, activityPolicy, scout, sourceRefresh, engagement, xReads] = await Promise.all([
+    discoverySchedule, growthConfig, activityPolicy, scout, sourceRefresh, engagement, xReads, postMetrics] = await Promise.all([
     import('../store.js'),
     import('../operator_lease.js'),
     import('../publication_reconciliation.js'),
@@ -30,6 +32,7 @@ async function loadDefaultDeps() {
     import('../source_refresh.js'),
     import('../engagement.js'),
     import('../x_reads.js'),
+    import('./refresh_post_metrics.mjs'),
   ]);
   return {
     store,
@@ -52,6 +55,7 @@ async function loadDefaultDeps() {
     listEngagementItems: store.listEngagementItems,
     listQueueItems: store.listQueueItems,
     readXMentions: () => xReads.xRead({ kind: 'mentions' }),
+    refreshPostMetrics: ({ now }) => postMetrics.refreshRecentPostMetrics({ store, xRead: xReads.xRead, now }),
     refreshEngagementOpportunities: engagement.refreshEngagementOpportunities,
   };
 }
@@ -74,6 +78,21 @@ async function attempt(call, fallback) {
 
 function snapshotAge(snapshot, now) {
   return snapshot?.fetchedAt ? now - Number(snapshot.fetchedAt) : Infinity;
+}
+
+function startPeriodicPostMetricRefresh(deps, now) {
+  if (typeof deps.refreshPostMetrics !== 'function') return;
+  const reserve = () => {
+    const lastAt = Number(deps.store.getAppState(POST_METRIC_REFRESH_STATE_KEY, 0)) || 0;
+    if (now - lastAt < POST_METRIC_REFRESH_INTERVAL_MS) return false;
+    deps.store.setAppState(POST_METRIC_REFRESH_STATE_KEY, now);
+    return true;
+  };
+  // The due check and timestamp write share a transaction in production.
+  void attempt(async () => {
+    const due = deps.store.runStoreTransaction ? deps.store.runStoreTransaction(reserve) : reserve();
+    if (due) await deps.refreshPostMetrics({ now });
+  }, (error) => console.error(`Live session preflight post metrics refresh failed: ${error}`));
 }
 
 export async function runLiveSessionPreflight(options = {}) {
@@ -140,6 +159,7 @@ export async function runLiveSessionPreflight(options = {}) {
   if (grant?.state !== 'running' || grant?.mode !== 'live') {
     return { action: 'skip', reason: 'delegation_inactive', healedRunIds };
   }
+  startPeriodicPostMetricRefresh(deps, now);
   const healthSummary = deps.getAccountHealthSummary({ now });
   if (healthSummary?.health?.state === 'constrained') {
     return { action: 'skip', reason: 'account_health_constrained', healedRunIds };

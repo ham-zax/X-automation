@@ -18,11 +18,6 @@ requiring `readScoutInput` to look up `getCandidate(item.candidateKey)` per acti
 conversation. Proposal: project candidate source text directly in the shared
 engagement query if active-conversation volume grows.
 
-`composerPrefillMatches` in `act.js` only falls back to multi-line matching when
-the first non-empty line is under 30 characters. Proposal: if a long first line
-wraps across multiple accessibility `StaticText` nodes in production, match on
-sequential normalized chunks while keeping `sendBoundaryCrossed: false` on failure.
-
 ## Reply contract integration, 31 October
 
 The compact Reply contract is now integrated. An old offline fixture still used

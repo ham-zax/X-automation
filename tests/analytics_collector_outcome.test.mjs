@@ -83,6 +83,8 @@ const results = {
   blocked: { schemaVersion: 1, sessionId, outcome: 'blocked', recordedPosts: 0, reason: 'Login form blocked Account Analytics.' },
   partial: { schemaVersion: 1, sessionId, outcome: 'blocked', recordedPosts: 3, reason: 'Analytics access stopped after three acknowledged posts.' },
   'abbreviated-block': { schemaVersion: 1, sessionId, outcome: 'blocked', recordedPosts: 226, reason: 'Recorded 226 posts. X rounded impressions on 3 rows to 2.5K or 2.7K, so their exact required values were unavailable.' },
+  'abbreviated-lowercase': { schemaVersion: 1, sessionId, outcome: 'blocked', recordedPosts: 12, reason: 'Recorded 12 posts. X rounded impressions on 2 rows to 2.5k or 2.7k, so their exact required values were unavailable.' },
+  'abbreviated-list': { schemaVersion: 1, sessionId, outcome: 'blocked', recordedPosts: 12, reason: 'Recorded 12 posts. X rounded impressions on 3 rows to 2.5K, 2.7K, or 3.1K, so their exact required values were unavailable.' },
   'wrong-session': { schemaVersion: 1, sessionId: 'analytics-00000000-0000-4000-8000-000000000000', outcome: 'collected', recordedPosts: 1, reason: 'Wrong session claim.' },
   'wrong-version': { schemaVersion: 2, sessionId, outcome: 'collected', recordedPosts: 1, reason: 'Wrong schema claim.' },
   'extra-field': { schemaVersion: 1, sessionId, outcome: 'collected', recordedPosts: 1, reason: 'Extra field claim.', extra: true },
@@ -261,6 +263,20 @@ test('a blocked receipt that only cites abbreviated rows is the collection it re
   assert.equal('error' in checkpoint, false);
   await assertOneLease(dir);
   await assertPromptCleanup(dir);
+});
+
+test('rounded-row receipts accept lowercase and comma-separated abbreviations', async () => {
+  for (const name of ['abbreviated-lowercase', 'abbreviated-list']) {
+    const dir = await newCase(name);
+    const run = launch(dir, name);
+    assert.equal(run.status, 0, run.stderr);
+    const checkpoint = await readCheckpoint(dir);
+    assert.equal(checkpoint.collectionOutcome, 'collected');
+    assert.equal(checkpoint.recordedPosts, 12);
+    assert.match(checkpoint.collectionReason, /2\.5[kK]/);
+    await assertOneLease(dir);
+    await assertPromptCleanup(dir);
+  }
 });
 
 test('missing, malformed and oversize outcomes fail closed without leaking content', async () => {

@@ -17,6 +17,12 @@ const HEALTH_WATCH_THRESHOLDS = {
   lowContinuationRate: 10,
 };
 const DAY_MS = 24 * 60 * 60 * 1000;
+const MATURE_AGE_MS = 12 * 3_600_000;
+const WINDOW_MS = 72 * 3_600_000;
+const COOLDOWN_MS = 72 * 3_600_000;
+const MIN_SAMPLE = 15;
+const P90_VIEWS_CEILING = 3;
+const PROBE_MIN_SAMPLE = 3;
 
 function clamp(value, min = 0, max = 100) {
   return Math.max(min, Math.min(max, Number(value || 0)));
@@ -33,6 +39,60 @@ function finite(value) {
 
 function nonNegative(value) {
   return finite(value) ? Math.max(0, Number(value)) : 0;
+}
+
+export function evaluateSilentReplyDeboost({ replies = [], priorState = null, now = Date.now() } = {}) {
+  const cooldownUntil = Number(priorState?.cooldownUntil);
+  if (priorState?.active === true && cooldownUntil > now) {
+    return {
+      active: true, state: 'deboost_suspected', cooldownUntil, probeMode: false,
+      triggeredAt: Number(priorState.triggeredAt || now),
+      reason: priorState.reason || 'Silent reply deboost cooldown is active.',
+      evidence: priorState.evidence || null,
+    };
+  }
+
+  const mature = replies.filter((reply) => finite(reply?.createdAt) && finite(reply.views)
+    && Number(reply.createdAt) <= now - MATURE_AGE_MS).map((reply) => ({
+    createdAt: Number(reply.createdAt), views: Number(reply.views),
+    likes: nonNegative(reply.likes), replies: nonNegative(reply.replies),
+    targetReplies: nonNegative(reply.targetReplies),
+  }));
+  const trip = (reason, evidence) => ({
+    active: true, state: 'deboost_suspected', probeMode: false,
+    triggeredAt: now, cooldownUntil: now + COOLDOWN_MS, reason, evidence,
+  });
+  if ((priorState?.active === true || priorState?.probeMode === true) && cooldownUntil <= now) {
+    const probes = mature.filter((reply) => reply.createdAt >= cooldownUntil);
+    const evidence = { probeCount: probes.length, required: PROBE_MIN_SAMPLE };
+    if (probes.length >= PROBE_MIN_SAMPLE) {
+      if (probes.some((reply) => reply.views > 5 || reply.likes + reply.replies + reply.targetReplies > 0)) {
+        return { active: false, state: 'clear', probeMode: false, cooldownUntil: null,
+          reason: 'Probe replies recovered normal reach.', evidence };
+      }
+      if (probes.every((reply) => reply.views <= P90_VIEWS_CEILING)) {
+        return trip('Mature probe replies still show very low reach and no engagement.', evidence);
+      }
+    }
+    return { active: false, state: 'probe', probeMode: true, cooldownUntil,
+      reason: 'Cooldown elapsed; monitoring probe replies for reach recovery.', evidence };
+  }
+
+  const window = mature.filter((reply) => reply.createdAt >= now - WINDOW_MS);
+  const matureCount = window.length;
+  const views = window.map((reply) => reply.views).sort((a, b) => a - b);
+  const p90Views = views[Math.min(matureCount - 1, Math.floor(0.9 * matureCount))] ?? null;
+  const totalLikes = window.reduce((sum, reply) => sum + reply.likes, 0);
+  const totalReplies = window.reduce((sum, reply) => sum + reply.replies, 0);
+  const totalTargetReplies = window.reduce((sum, reply) => sum + reply.targetReplies, 0);
+  if (matureCount >= MIN_SAMPLE && p90Views <= P90_VIEWS_CEILING
+    && totalLikes + totalReplies + totalTargetReplies === 0) {
+    return trip('Mature replies show very low reach and no engagement across the cohort.', {
+      matureCount, p90Views, totalLikes, totalReplies, totalTargetReplies,
+    });
+  }
+  return { active: false, state: 'clear', probeMode: false, cooldownUntil: null,
+    reason: null, evidence: { matureCount, p90Views } };
 }
 
 function firstFinite(source, ...keys) {

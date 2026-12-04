@@ -84,7 +84,7 @@ function reasonLooksCredentialBearing(reason) {
 // Recognize the known contradictory receipt for skipped rounded-count rows.
 // Match the entire reason and its reported count; unrelated blocked receipts
 // stay failures. This is child metadata, not an independent database audit.
-const ROUNDED_ROWS_REASON = /^Recorded (\d+) posts\. X rounded impressions on \d+ rows to \d+(?:\.\d+)?[KM](?: or \d+(?:\.\d+)?[KM])*, so their exact required values were unavailable\.$/;
+const ROUNDED_ROWS_REASON = /^Recorded (\d+) posts\. X rounded impressions on \d+ rows to \d+(?:\.\d+)?[KM](?:(?:,\s*(?:(?:or|and)\s+)?|\s+(?:or|and)\s+)\d+(?:\.\d+)?[KM])*, so their exact required values were unavailable\.$/i;
 function reclassifyAbbreviatedBlock(parsed) {
   if (parsed.outcome !== 'blocked' || parsed.recordedPosts < 1) return parsed.outcome;
   const match = ROUNDED_ROWS_REASON.exec(parsed.reason);

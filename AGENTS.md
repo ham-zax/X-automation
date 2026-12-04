@@ -12,12 +12,13 @@ operate X or Growth OS state, this file wins.
 
 ## Owner re-arm instruction — 12 November 2026
 
-Hamza explicitly re-arms persistent live Growth OS operation on ARM using
-native Codex with `gpt-6.1-terra` at `low` reasoning effort. The operator
+Hamza explicitly re-arms persistent live Growth OS operation on ARM. The operator
 and its recurring timer may run under the saved owner policy and delegation.
 This supersedes the 3 November re-arm and the 1 November stop instruction.
-Model and role settings live in `ops/systemd/arm/growth-agent.yaml`. All
-sending, claim, reconciliation and single-operator rules below still apply.
+`ops/systemd/arm/growth-agent.yaml` selects Pi with
+`mistral/deepseek-v4-1-flash-1017` at `max` reasoning effort for the Claive
+operator and all roles. All sending, claim, reconciliation and single-operator
+rules below still apply.
 
 ## What you are trying to do
 
@@ -58,9 +59,11 @@ Sending and authority:
 4. The persisted Growth Operator delegation and the run lease are the authority. Do not
    click dashboard approval or configuration controls to gain authority, and never set
    `humanApprovedAt` from an agent path.
-5. Saved owner policy (`growth-policy`) decides rest hours, lanes, limits and
-   thresholds. Do not substitute prompt defaults. Account Health CONSTRAINED blocks
-   sends; WATCH is advisory; low reach alone is never a constraint.
+5. Follow the lanes, daily limits, rest hours and thresholds in the saved owner
+   policy (`growth-policy`). Account Health CONSTRAINED blocks sends. WATCH is
+   advisory. When Account Health flags cohort-wide silent reply deboosting
+   (`deboost_suspected`), stop routine replies. Low reach on a single post alone
+   never blocks a send.
 6. Run-bound claims carry the current `runId` and `sessionId`. Never invent a runId or
    use another session's claim.
 
@@ -73,9 +76,10 @@ Content:
 10. Originals and Threads need the Writer, an independent server-side review and the
     approved queue. Source-linked ones need claim-by-claim evidence from a primary
     document. A creator's X post is not primary verification.
-11. Do not impose reply quotas, human-looking delays or hidden risk scores. Do not skip
-    a purposeful opportunity only because the account is small, the relationship is cold
-    or there is no technical angle.
+11. Honor the daily ceilings and sleep windows in the saved owner policy
+    (`growth-policy`). Do not impose ad hoc reply quotas, fake human delays or
+    hidden risk scores. Do not skip a purposeful opportunity only because the
+    account is small, the relationship is cold or there is no technical angle.
 
 State:
 

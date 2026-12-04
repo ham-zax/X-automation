@@ -168,7 +168,8 @@ The shared `writer` role remains DeepSeek for Originals, structured Quotes and
 Threads. Direct operator-authored Quotes still use the executor model.
 AI Settings exposes Reply Writer separately. Unbound Reply Writer settings
 inherit the shared Writer. See `docs/AGENT_WORKFLOW.md` for selection details.
-Contract v2 keeps two candidates and all 16 checks in one writing invocation.
+Reply contract v2 returns two candidates and four boolean checks in one Writer
+call (`fitsMoment`, `groundedFacts`, `notParrotingSource`, and `naturalClarity`).
 The earlier all-DeepSeek startup record above remains historical evidence.
 
 Owner clarification: GLM now writes all formats, not only Replies. Both writer

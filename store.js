@@ -15,6 +15,7 @@ import {
   calculateInteractionYield,
   calculateSaturationPressure,
   deriveAccountHealth,
+  evaluateSilentReplyDeboost,
   summarizeNetworkQuality,
 } from './health.js';
 import {
@@ -1869,6 +1870,12 @@ function observedActivityMomentum(candidateKeyText) {
 }
 
 function requireAutonomousActivity({ action, now, runId, editorial, candidateKey, approvedEditorial = false }) {
+  if (action === 'reply') {
+    const deboost = getSilentReplyDeboostStatus({ now });
+    if (deboost.active) {
+      throw new DomainValidationError(`Autonomous reply paused by silent deboost circuit breaker until ${new Date(deboost.cooldownUntil).toISOString()}.`);
+    }
+  }
   if (!runId) return;
   const policy = getGrowthProductPolicy();
   if (!policy.lanes[action]?.enabled) throw new DomainValidationError(`Autonomous ${action} disabled in product settings.`);
@@ -4661,9 +4668,50 @@ function countRecentRecurringTransitions(since) {
   return count;
 }
 
+const REPLY_DEBOOST_STATE_KEY = 'health_reply_deboost_v1';
+
+function readSilentReplyDeboost(now, priorState) {
+  const replies = db.prepare(`WITH recent_replies AS (
+    SELECT *, ROW_NUMBER() OVER (PARTITION BY output_tweet_id ORDER BY created_at DESC, id DESC) AS position
+    FROM publication_attempts
+    WHERE state = 'confirmed_published' AND pipeline = 'reply'
+      AND created_at BETWEEN ? AND ? AND NULLIF(output_tweet_id, '') IS NOT NULL
+  )
+  SELECT a.created_at AS createdAt, p.views, p.likes, p.replies,
+    (SELECT COUNT(*) FROM relationship_events e
+      WHERE e.event_type = 'target_reply' AND e.occurred_at BETWEEN a.created_at AND ?
+        AND (e.our_tweet_id = a.output_tweet_id OR (
+          NULLIF(e.our_tweet_id, '') IS NULL
+          AND (e.source_tweet_id = a.target_tweet_id OR e.candidate_key = a.candidate_key)
+        ))) AS targetReplies
+    FROM recent_replies a
+    JOIN post_metrics p ON p.tweet_id = a.output_tweet_id AND p.captured_at = (
+      SELECT MAX(captured_at) FROM post_metrics
+      WHERE tweet_id = a.output_tweet_id AND captured_at BETWEEN a.created_at AND ?
+    )
+    WHERE a.position = 1`).all(now - 7 * 86_400_000, now, now, now);
+  return evaluateSilentReplyDeboost({ replies, priorState, now });
+}
+
+export function getSilentReplyDeboostStatus({ now = Date.now() } = {}) {
+  const timestamp = Number(now);
+  if (!Number.isFinite(timestamp)) throw new DomainValidationError('Reply deboost status now must be numeric.');
+  return readSilentReplyDeboost(timestamp, json(getAppState(REPLY_DEBOOST_STATE_KEY), null));
+}
+
 export function getAccountHealthSummary({ now = Date.now() } = {}) {
   const timestamp = Number(now);
   if (!Number.isFinite(timestamp)) throw new DomainValidationError('Account health summary now must be numeric.');
+  const savedDeboost = getAppState(REPLY_DEBOOST_STATE_KEY);
+  const priorDeboost = json(savedDeboost, null);
+  const deboost = readSilentReplyDeboost(timestamp, priorDeboost);
+  const stateChanged = deboost.state !== (priorDeboost?.state ?? 'clear');
+  const cooldownChanged = deboost.cooldownUntil !== (priorDeboost?.cooldownUntil ?? null);
+  if (stateChanged || cooldownChanged) {
+    db.prepare(`INSERT INTO app_state(key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE app_state.value = ?`)
+      .run(REPLY_DEBOOST_STATE_KEY, JSON.stringify(deboost), savedDeboost);
+  }
   const sevenDaysAgo = timestamp - 7 * 24 * 3_600_000;
   const thirtyDaysAgo = timestamp - 30 * 24 * 3_600_000;
   const observations = listAccountHealthObservations({ limit: 200 });
@@ -4738,6 +4786,7 @@ export function getAccountHealthSummary({ now = Date.now() } = {}) {
   return {
     generatedAt: timestamp,
     health,
+    deboost,
     observations,
     latestObservation: observations[0] || null,
     latestUnderTheHood,
@@ -4767,21 +4816,22 @@ export function getAccountHealthSummary({ now = Date.now() } = {}) {
 function decodePublicationMeasurement(row) {
   if (!row) return null;
   const metadata = json(row.metadata_json, {});
+  const hasFollowerEvidence = metadata.followerEvidenceAvailable !== false;
   return {
     id: Number(row.id),
     queueItemId: Number(row.queue_item_id),
     tweetId: row.tweet_id,
     windowMinutes: Number(row.window_minutes),
     baselineAt: Number(row.baseline_at),
-    baselineFollowers: Number(row.baseline_followers),
+    baselineFollowers: hasFollowerEvidence ? Number(row.baseline_followers) : null,
     capturedAt: Number(row.captured_at),
     views: Number(row.views || 0),
     likes: Number(row.likes || 0),
     reposts: Number(row.reposts || 0),
     replies: Number(row.replies || 0),
     bookmarks: row.bookmarks == null ? null : Number(row.bookmarks),
-    followers: Number(row.followers || 0),
-    followerDelta: Number(row.follower_delta || 0),
+    followers: hasFollowerEvidence ? Number(row.followers || 0) : null,
+    followerDelta: hasFollowerEvidence ? Number(row.follower_delta || 0) : null,
     associatedFollowsPer1000Views: row.follows_per_1000_views == null ? null : Number(row.follows_per_1000_views),
     repliesPer1000Views: row.replies_per_1000_views == null ? null : Number(row.replies_per_1000_views),
     repostsPer1000Views: row.reposts_per_1000_views == null ? null : Number(row.reposts_per_1000_views),
@@ -4795,7 +4845,7 @@ function decodePublicationMeasurement(row) {
 }
 
 function publicationMeasurementTiming(measurement, queueItem) {
-  const publishedAt = Number(queueItem?.publishedAt);
+  const publishedAt = Number(queueItem?.publishedAt || measurement?.metadata?.publishedAt);
   const capturedAt = Number(measurement?.capturedAt);
   const windowMinutes = Number(measurement?.windowMinutes);
   const index = PUBLICATION_MEASUREMENT_WINDOWS.indexOf(windowMinutes);
@@ -5132,7 +5182,8 @@ export function getPublicationFollowerBaseline(queueItemId, { fallbackFollowers 
     };
   }
   const existing = db.prepare(`SELECT baseline_at, baseline_followers FROM publication_measurements
-    WHERE queue_item_id = ? ORDER BY window_minutes ASC LIMIT 1`).get(Number(queueItemId));
+    WHERE queue_item_id = ? AND json_extract(metadata_json, '$.followerEvidenceAvailable') IS NOT 0
+    ORDER BY window_minutes ASC LIMIT 1`).get(Number(queueItemId));
   if (existing) {
     return {
       capturedAt: Number(existing.baseline_at),
@@ -5165,9 +5216,11 @@ export function getPublicationFollowerBaseline(queueItemId, { fallbackFollowers 
   };
 }
 
-export function recordPublicationMeasurement(measurement = {}) {
+export function recordPublicationMeasurement(measurement = {}, { observedPublishedAt = null } = {}) {
   const queueItem = getQueueItem(Number(measurement.queueItemId));
-  if (!queueItem || !['main', 'main_feed'].includes(queueItem.lane) || queueItem.status !== 'published' || !queueItem.publishedAt) {
+  const publishedAt = queueItem?.publishedAt || observedPublishedAt;
+  if (queueItem?.status !== 'published' || !publishedAt
+    || (observedPublishedAt == null && !['main', 'main_feed'].includes(queueItem.lane))) {
     throw new DomainValidationError('Publication measurements require a published main-feed queue item.');
   }
   const windowMinutes = Number(measurement.windowMinutes);
@@ -5179,7 +5232,7 @@ export function recordPublicationMeasurement(measurement = {}) {
   if (![capturedAt, baselineAt, baselineFollowers, followers].every(Number.isFinite)) throw new DomainValidationError('Publication measurement timestamps/follower counts must be numeric.');
   if (baselineAt > capturedAt) throw new DomainValidationError('Publication follower baseline cannot be after capture.');
   if (baselineFollowers < 0 || followers < 0) throw new DomainValidationError('Publication follower counts cannot be negative.');
-  if (capturedAt < queueItem.publishedAt + windowMinutes * 60_000) throw new DomainValidationError('Publication measurement capture is earlier than its target window.');
+  if (capturedAt < publishedAt + windowMinutes * 60_000) throw new DomainValidationError('Publication measurement capture is earlier than its target window.');
   const tweetId = String(measurement.tweetId || queueItem.outputTweetId || '').trim();
   if (!tweetId) throw new DomainValidationError('Publication measurement requires a tweet ID.');
   if (queueItem.outputTweetId && tweetId !== String(queueItem.outputTweetId)) throw new DomainValidationError('Publication measurement tweet ID does not match the published queue item.');
@@ -5187,12 +5240,13 @@ export function recordPublicationMeasurement(measurement = {}) {
     overlappingMainFeedPublications: countOverlappingMainFeedPublications(queueItem.id, baselineAt, capturedAt),
     ...(measurement.attribution || {}),
   };
+  const hasFollowerEvidence = observedPublishedAt == null || measurement.metadata?.followerEvidenceAvailable !== false;
   const followerDelta = followers - baselineFollowers;
   const normalized = normalizeContentMeasurement({
     views: Number(measurement.views || 0), likes: Number(measurement.likes || 0),
     reposts: Number(measurement.reposts || 0), replies: Number(measurement.replies || 0),
     bookmarks: measurement.bookmarks == null ? null : Number(measurement.bookmarks),
-    followerDelta, capturedAt, publishedAt: queueItem.publishedAt, attribution: attributionInput,
+    followerDelta, capturedAt, publishedAt, attribution: attributionInput,
   });
   const suppliedMetadata = { ...(measurement.metadata || {}) };
   delete suppliedMetadata.editorial;
@@ -5202,7 +5256,7 @@ export function recordPublicationMeasurement(measurement = {}) {
   const metadata = {
     ...suppliedMetadata,
     attributionInput,
-    associatedFollowerDelta: true,
+    associatedFollowerDelta: hasFollowerEvidence,
     causalClaimAllowed: false,
     ...(editorial ? { editorial } : {}),
     ...(writingStrategy ? { writingStrategy } : {}),
@@ -5215,10 +5269,10 @@ export function recordPublicationMeasurement(measurement = {}) {
   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     queueItem.id, tweetId, windowMinutes, baselineAt, baselineFollowers, capturedAt,
     normalized.raw.views, normalized.raw.likes, normalized.raw.reposts, normalized.raw.replies, normalized.raw.bookmarks,
-    followers, followerDelta, normalized.metrics.associated_follows_per_1000_views,
+    followers, followerDelta, hasFollowerEvidence ? normalized.metrics.associated_follows_per_1000_views : null,
     normalized.metrics.replies_per_1000_views, normalized.metrics.reposts_per_1000_views,
     normalized.metrics.bookmarks_per_1000_views, normalized.metrics.visible_engagement_per_1000_views, normalized.metrics.views_per_hour,
-    normalized.attribution.confidence || 'unknown', JSON.stringify(metadata),
+    hasFollowerEvidence ? normalized.attribution.confidence || 'unknown' : 'unknown', JSON.stringify(metadata),
   );
   return decoratePublicationMeasurement(decodePublicationMeasurement(db.prepare(`SELECT * FROM publication_measurements
     WHERE queue_item_id = ? AND window_minutes = ?`).get(queueItem.id, windowMinutes)));
@@ -6113,6 +6167,7 @@ export function getAppState(key, fallback = null) {
 const GROWTH_PRODUCT_POLICY_KEY = 'growth_product_policy_v1';
 const GROWTH_ANALYSIS_STATE_KEY = 'growth_performance_analysis_v1';
 const GROWTH_FOLLOWERS_STATE_KEY = 'growth_follower_observation_v1';
+const GROWTH_FOLLOWER_HISTORY_KEY = 'growth_follower_history_v1';
 
 export function getGrowthProductPolicy() {
   const raw = getAppState(GROWTH_PRODUCT_POLICY_KEY, null);
@@ -6164,11 +6219,42 @@ export function recordGrowthFollowerObservation({ followers, observedAt = Date.n
   if (!Number.isSafeInteger(at) || at > now + 60_000 || at < now - 10 * 60_000) {
     throw new DomainValidationError('Follower observation must use the actual capture time within the last ten minutes.');
   }
-  const previous=json(getAppState(GROWTH_FOLLOWERS_STATE_KEY, null),null);
-  if (previous && Number(previous.observedAt) > at) throw new DomainValidationError('Cannot overwrite newer observed follower evidence.');
-  const next={followers:count,observedAt:at,source};
-  setAppState(GROWTH_FOLLOWERS_STATE_KEY,JSON.stringify(next));
-  return next;
+  return runStoreTransaction(() => {
+    const previous = json(getAppState(GROWTH_FOLLOWERS_STATE_KEY), null);
+    if (previous && Number(previous.observedAt) > at) throw new DomainValidationError('Cannot overwrite newer observed follower evidence.');
+    const next = { followers: count, observedAt: at, source };
+    const history = readGrowthFollowerHistory(previous);
+    if (!history.some((entry) => entry.observedAt === at)) history.push(next);
+    history.sort((a, b) => a.observedAt - b.observedAt);
+    setAppState(GROWTH_FOLLOWER_HISTORY_KEY, JSON.stringify(history.slice(-365)));
+    setAppState(GROWTH_FOLLOWERS_STATE_KEY, JSON.stringify(next));
+    return next;
+  });
+}
+
+function readGrowthFollowerHistory(previous = json(getAppState(GROWTH_FOLLOWERS_STATE_KEY), null)) {
+  const saved = json(getAppState(GROWTH_FOLLOWER_HISTORY_KEY), []);
+  const valid = (entry) => Number.isSafeInteger(entry?.observedAt)
+    && Number.isInteger(entry.followers) && entry.followers >= 0;
+  const history = Array.isArray(saved) ? saved.filter(valid) : [];
+  if (valid(previous) && !history.some((entry) => entry.observedAt === previous.observedAt)) history.push(previous);
+  return history;
+}
+
+export function listGrowthFollowerHistory({ since = 0, limit = 90 } = {}) {
+  const cutoff = Number(since);
+  const count = Number(limit);
+  if (!Number.isFinite(cutoff) || !Number.isSafeInteger(count) || count < 0) {
+    throw new DomainValidationError('Follower history requires a numeric cutoff and nonnegative integer limit.');
+  }
+  if (!count) return [];
+  const observations = db.prepare(`SELECT followers, captured_at AS observedAt, 'observed_account_metrics' AS source
+    FROM account_metrics WHERE captured_at >= ? ORDER BY captured_at DESC LIMIT ?`).all(cutoff, count);
+  const byTime = new Map(observations.map((entry) => [entry.observedAt, { ...entry }]));
+  for (const entry of readGrowthFollowerHistory()) {
+    if (entry.observedAt >= cutoff) byTime.set(entry.observedAt, entry);
+  }
+  return [...byTime.values()].sort((a, b) => a.observedAt - b.observedAt).slice(-count);
 }
 
 export function getGrowthProductPolicyView() {
@@ -6196,10 +6282,31 @@ export function getGrowthPerformanceAnalysis() {
 export function refreshGrowthPerformanceAnalysis({ now = Date.now() } = {}) {
   const policy = getGrowthProductPolicy();
   if (!policy.learning.enabled) return { disabled: true, previous: getGrowthPerformanceAnalysis() };
-  const snapshot = getPerformanceSnapshot(500);
-  const attempts = listPublicationAttempts({ states: ['confirmed_published'], limit: 500 });
-  const report = analyzeGrowthPerformance({ metrics: snapshot.posts,
-    attempts, policy, now });
+  const lookbackMs = policy.learning.lookbackDays * 86_400_000;
+  const since = now - lookbackMs;
+  const snapshot = getPerformanceSnapshot(-1, { since, until: now });
+  const attempts = db.prepare(`SELECT a.*, q.target_username FROM publication_attempts a
+    LEFT JOIN queue_items q ON q.id = a.queue_item_id
+    WHERE a.state = 'confirmed_published' AND a.created_at BETWEEN ? AND ?
+    ORDER BY a.created_at DESC, a.id DESC`).all(since, now)
+    .map((row) => ({ ...decodePublicationAttempt(row), targetUsername: row.target_username }));
+  // A later public-count capture can omit fields observed in the private drawer.
+  const conversions = db.prepare(`SELECT
+    (SELECT profile_visits FROM post_metrics WHERE tweet_id = ? AND captured_at BETWEEN ? AND ?
+      AND profile_visits IS NOT NULL ORDER BY captured_at DESC LIMIT 1) AS profile_visits,
+    (SELECT new_follows FROM post_metrics WHERE tweet_id = ? AND captured_at BETWEEN ? AND ?
+      AND new_follows IS NOT NULL ORDER BY captured_at DESC LIMIT 1) AS new_follows`);
+  for (const post of snapshot.posts) {
+    if (post.profile_visits != null && post.new_follows != null) continue;
+    const observed = conversions.get(post.tweet_id, since, now, post.tweet_id, since, now);
+    post.profile_visits ??= observed.profile_visits;
+    post.new_follows ??= observed.new_follows;
+  }
+  const relationshipEvents = db.prepare(`SELECT * FROM relationship_events
+    WHERE event_type = 'target_reply' AND occurred_at BETWEEN ? AND ?
+    ORDER BY occurred_at ASC, id ASC`).all(since, now).map(decodeRelationshipEvent);
+  const report = analyzeGrowthPerformance({ metrics: snapshot.posts, attempts, relationshipEvents,
+    followerHistory: listGrowthFollowerHistory({ since }), policy, now });
   return saveGrowthPerformanceAnalysis(report);
 }
 
@@ -6757,6 +6864,49 @@ export function ensureEditorialCandidate(recommendationId) {
   return getCandidate(key);
 }
 
+function snowflakeTweetTimeMs(id, timestamp) {
+  const text = String(id);
+  if (!/^\d{15,25}$/.test(text)) return null;
+  const milliseconds = Number((BigInt(text) >> 22n) + 1288834974657n);
+  return milliseconds >= 1288834974657 && milliseconds <= timestamp + 60_000 ? milliseconds : null;
+}
+
+function closeObservedPublicationWindows(queueItem, post, capturedAt, metricSource) {
+  const publishedAt = queueItem.published_at || post.publishedAt;
+  if (!publishedAt) return;
+  const recorded = new Set(db.prepare('SELECT window_minutes FROM publication_measurements WHERE queue_item_id = ?')
+    .all(queueItem.id).map((row) => row.window_minutes));
+  const due = PUBLICATION_MEASUREMENT_WINDOWS.filter((minutes) =>
+    capturedAt >= publishedAt + minutes * 60_000 && !recorded.has(minutes));
+  if (!due.length) return;
+
+  const observation = getFreshGrowthFollowerObservation({ now: capturedAt });
+  const prior = latestObservedAccountMetrics(publishedAt);
+  const baseline = queueItem.published_at && observation
+    ? getPublicationFollowerBaseline(queueItem.id, {
+      fallbackFollowers: observation.followers, fallbackAt: observation.observedAt,
+    })
+    : prior && { followers: prior.followers, capturedAt: prior.captured_at, source: 'account_metrics_before_publish' };
+  const hasFollowerEvidence = Boolean(baseline && observation && observation.observedAt > publishedAt
+    && observation.observedAt > baseline.capturedAt);
+  // The legacy table requires integer counts. Suppress follower attribution
+  // when there are no observations for both ends of the window.
+  const followerCounts = hasFollowerEvidence
+    ? { baselineAt: baseline.capturedAt, baselineFollowers: baseline.followers, followers: observation.followers }
+    : { baselineAt: publishedAt, baselineFollowers: 0, followers: 0 };
+  for (const windowMinutes of due) {
+    recordPublicationMeasurement({
+      ...followerCounts, queueItemId: queueItem.id, tweetId: post.id, windowMinutes, capturedAt,
+      views: post.views, likes: post.likes, reposts: post.reposts, replies: post.replies, bookmarks: post.bookmarks,
+      metadata: {
+        publishedAt, dueAt: publishedAt + windowMinutes * 60_000, metricSource,
+        followerEvidenceAvailable: hasFollowerEvidence,
+        baselineSource: hasFollowerEvidence ? baseline.source : 'unavailable',
+      },
+    }, { observedPublishedAt: publishedAt });
+  }
+}
+
 export function recordPerformanceSnapshot({ profile, posts = [], capturedAt = Date.now(), metricSource = 'profile' }) {
   const timestamp = Number(capturedAt);
   if (!Number.isFinite(timestamp) || timestamp <= 0) throw new DomainValidationError('Performance snapshot capturedAt must be a positive timestamp.');
@@ -6791,19 +6941,37 @@ export function recordPerformanceSnapshot({ profile, posts = [], capturedAt = Da
       tweet_id, captured_at, text, published_at, views, likes, reposts, replies,
       metric_source, bookmarks, shares, profile_visits, new_follows, engagement_rate_pct, media_views
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const findAttempt = db.prepare(`SELECT created_at FROM publication_attempts
+      WHERE output_tweet_id = ? AND created_at > 0
+      ORDER BY (state = 'confirmed_published') DESC, created_at DESC, id DESC LIMIT 1`);
+    const findPublishedQueueItems = db.prepare(`SELECT id, published_at FROM queue_items
+      WHERE output_tweet_id = ? AND status = 'published'`);
     for (const post of posts) {
       if (!post.id) continue;
+      const id = String(post.id);
+      const publishedAt = Number(post.timestamp || 0) || findAttempt.get(id)?.created_at || snowflakeTweetTimeMs(id, timestamp);
+      const views = Number(post.views || 0);
+      const likes = Number(post.likes || 0);
+      const reposts = Number(post.retweets ?? post.reposts ?? 0);
+      const replies = Number(post.replies || 0);
+      const bookmarks = optionalNumber(post.bookmarks);
       insert.run(
-        String(post.id), timestamp, post.text || '', Number(post.timestamp || 0) || null,
-        Number(post.views || 0), Number(post.likes || 0), Number(post.retweets || 0), Number(post.replies || 0),
+        id, timestamp, post.text || '', publishedAt, views, likes, reposts, replies,
         source,
-        optionalNumber(post.bookmarks),
+        bookmarks,
         optionalNumber(post.shares),
         optionalNumber(post.profileVisits),
         optionalNumber(post.newFollows),
         optionalNumber(post.engagementRatePct),
         optionalNumber(post.mediaViews),
       );
+      for (const queueItem of findPublishedQueueItems.all(id)) {
+        try {
+          closeObservedPublicationWindows(queueItem, { id, publishedAt, views, likes, reposts, replies, bookmarks }, timestamp, source);
+        } catch (error) {
+          console.warn(`Could not close publication measurements for queue item ${queueItem.id}: ${error.message}`);
+        }
+      }
     }
     db.exec('COMMIT');
   } catch (error) {
@@ -6845,15 +7013,30 @@ export function getAccountAnalyticsSnapshot({ limit = 30, audienceLimit = 24 } =
   return { posts, audience };
 }
 
-export function getPerformanceSnapshot(limit = 30) {
+export function getPerformanceSnapshot(limit = 30, { since = null, until = null } = {}) {
   const accounts = db.prepare('SELECT * FROM account_metrics ORDER BY captured_at DESC LIMIT 2').all();
   const account = accounts[0] || null;
   const previousAccount = accounts[1] || null;
   const posts = db.prepare(`SELECT p.* FROM post_metrics p
-    JOIN (SELECT tweet_id, MAX(captured_at) AS latest FROM post_metrics GROUP BY tweet_id) x
+    JOIN (SELECT tweet_id, MAX(captured_at) AS latest FROM post_metrics
+      WHERE captured_at BETWEEN COALESCE(?, captured_at) AND COALESCE(?, captured_at)
+      GROUP BY tweet_id) x
       ON x.tweet_id = p.tweet_id AND x.latest = p.captured_at
-    ORDER BY p.published_at DESC LIMIT ?`).all(limit);
+    ORDER BY COALESCE(p.published_at, p.captured_at) DESC LIMIT ?`).all(since, until, limit);
   return { account, previousAccount, posts };
+}
+
+export function listPostMetricRefreshCandidates({ since, until, limit }) {
+  return db.prepare(`WITH outputs AS (
+    SELECT output_tweet_id, MAX(created_at) AS created_at FROM publication_attempts
+    WHERE state = 'confirmed_published' AND created_at BETWEEN ? AND ?
+      AND output_tweet_id <> '' AND output_tweet_id NOT GLOB '*[^0-9]*'
+    GROUP BY output_tweet_id
+  )
+  SELECT output_tweet_id AS outputTweetId, created_at AS createdAt
+  FROM outputs
+  ORDER BY (SELECT MAX(captured_at) FROM post_metrics WHERE tweet_id = output_tweet_id) ASC,
+    created_at DESC, output_tweet_id ASC LIMIT ?`).all(since, until, limit);
 }
 
 // Current-status projection only. Historical metrics keep their own capture time,

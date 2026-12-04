@@ -324,3 +324,24 @@ test('future metrics neither hide past evidence nor become current evidence', ()
   assert.equal(earlierStatus.account, null);
   assert.equal(earlierStatus.growthOperator.followers.count, null);
 });
+
+test('follower history retains distinct captures after current observations expire', () => {
+  const firstAt = Date.now() + 50_000;
+  const secondAt = firstAt + 1;
+  store.recordPerformanceSnapshot({ profile: metricProfile({ followers: 70, following: 12, posts: 22, likes: 32 }),
+    capturedAt: firstAt - 1 });
+  store.recordGrowthFollowerObservation({ followers: 71, observedAt: firstAt });
+  store.recordGrowthFollowerObservation({ followers: 75, observedAt: secondAt });
+  store.recordGrowthFollowerObservation({ followers: 75, observedAt: secondAt });
+
+  const history = store.listGrowthFollowerHistory({ since: firstAt - 1 })
+    .filter((entry) => entry.observedAt <= secondAt);
+  assert.deepEqual(history, [
+    { followers: 70, observedAt: firstAt - 1, source: 'observed_account_metrics' },
+    { followers: 71, observedAt: firstAt, source: 'authenticated_x_profile' },
+    { followers: 75, observedAt: secondAt, source: 'authenticated_x_profile' },
+  ]);
+  const staleAt = secondAt + 15 * DAY;
+  assert.equal(store.getFreshGrowthFollowerObservation({ now: staleAt }), null);
+  assert.equal(store.getCurrentAccountSnapshot({ now: staleAt }).followers, store.getPerformanceSnapshot(1).account.followers);
+});

@@ -150,6 +150,47 @@ await test('composerPrefillMatches requires the complete approved text, not a pr
     'Caching hides retries.'), true);
 });
 
+await test('composerPrefillMatches checks the full textbox value and permits a trailing Quote source URL', () => {
+  const expected = 'Caching hides retries.';
+  const source = 'https://x.com/builder/status/555300';
+  const extra = 'Extra unapproved sentence.';
+  assert.equal(act.composerPrefillMatches(`textbox: ${expected} ${extra}`, expected), false);
+  assert.equal(act.composerPrefillMatches(`textbox: ${extra} ${expected}`, expected), false);
+  assert.equal(act.composerPrefillMatches(`textbox: ${expected}\n\n${source}`, expected), true);
+  assert.equal(act.composerPrefillMatches(`textbox: ${expected}\n\n${source} ${extra}`, expected), false);
+
+  const tree = (...nodes) => [
+    '- dialog "New post"',
+    '  - textbox "Post text" [ref=e1]:',
+    ...nodes.map(node => `    - StaticText "${node}"`),
+    '  - button "Post" [ref=e2]',
+  ].join('\n');
+  const secondLine = 'A retry budget makes this visible.';
+  const multiline = `${expected}\n\n${secondLine}`;
+  assert.equal(act.composerPrefillMatches(tree(expected, secondLine), multiline), true);
+  assert.equal(act.composerPrefillMatches(tree(expected, source), expected), true);
+  assert.equal(act.composerPrefillMatches(tree(expected, secondLine, extra), multiline), false);
+  assert.equal(act.composerPrefillMatches(tree(extra, expected), expected), false);
+  assert.equal(act.composerPrefillMatches(`${tree(extra)}\n  - StaticText "${expected}"`, expected), false);
+  const hinted = tree(expected, extra).replace('[ref=e1]:', '[ref=e1] hint="id:composer":');
+  assert.equal(act.composerPrefillMatches(hinted.replaceAll('\n', '\r\n'), expected), false);
+  assert.equal(act.composerPrefillMatches(hinted.replace('StaticText "Extra', 'heading "Extra'), expected), false);
+  assert.equal(act.composerPrefillMatches(tree('It’s a \\"builder\\" note.'), 'It\'s a “builder” note.'), true);
+});
+
+await test('replyContextReady requires a context signal only for replies with a target author', () => {
+  assert.equal(act.replyContextReady('textbox: text', { action: 'quote', targetAuthor: 'builder' }), true);
+  assert.equal(act.replyContextReady('textbox: text', { action: 'reply' }), true);
+  assert.equal(act.replyContextReady('REPLYING to a post', { action: 'reply', targetAuthor: 'builder' }), true);
+  assert.equal(act.replyContextReady('Mention of @BUILDER', { action: 'reply', targetAuthor: '@Builder' }), true);
+  const targetSnippet = 'A long source snippet about retries and visibility.';
+  assert.equal(act.replyContextReady(targetSnippet.slice(0, 30).toUpperCase(), {
+    action: 'reply', targetAuthor: 'builder', targetSnippet,
+  }), true);
+  assert.equal(act.replyContextReady('textbox: text', { action: 'reply', targetAuthor: 'builder', targetSnippet }), false);
+  assert.equal(act.replyContextReady('textbox: text', { action: 'reply', targetAuthor: 'builder' }), false);
+});
+
 await test('driveBrowserSend returns not_sent when the Post button is missing', async () => {
   const result = await act.driveBrowserSend({
     intentUrl: 'https://x.com/intent/post?text=hi', expectedText: 'hi', action: 'original',
@@ -195,7 +236,9 @@ function fakeBrowser({ composer, after = composer, requests = [], detailFor = ()
 const POST_TEXT = 'Session retries need a bounded budget and a visible attempt id.';
 const postComposer = (extra = '') => ({
   active_tab: 'tab-2',
-  snapshot: `textbox: ${POST_TEXT} ${extra}`,
+  snapshot: extra
+    ? `- dialog\n  - StaticText "${extra}"\n  - textbox "Post text":\n    - StaticText "${POST_TEXT}"`
+    : `textbox: ${POST_TEXT}`,
   refs: { t: { name: 'Post text', role: 'textbox' }, p: { name: 'Post', role: 'button' } },
 });
 const createTweetEntry = (reqid) => ({ reqid, url: 'https://x.com/i/api/graphql/abc123/CreateTweet' });
@@ -226,18 +269,23 @@ await test('driveBrowserSend refuses a composer whose prefill differs and never 
 
 await test('driveBrowserSend refuses a reply whose composer shows no reply context', async () => {
   const calls = [];
+  const sleeps = [];
   let beforeClickCalls = 0;
   const result = await act.driveBrowserSend({
     intentUrl: act.buildIntentUrl({ action: 'reply', text: POST_TEXT, targetTweetId: '555100' }),
     expectedText: POST_TEXT, action: 'reply', targetTweetId: '555100', targetAuthor: 'builder', targetSnippet: '',
   }, {
-    ...fakeBrowser({ calls, composer: postComposer() }),
+    ...hydratingBrowser({ calls, sleeps, dialog: postComposer(), hydrated: postComposer(), dialogPolls: Infinity }),
     beforeClick: () => { beforeClickCalls += 1; },
   });
   assert.equal(result.outcome, 'not_sent');
   assert.equal(result.reason, 'reply_context_unverified');
+  assert.equal(result.evidence.sendBoundaryCrossed, false);
+  assert.equal(result.evidence.notSentProof.kind, 'mutation_not_dispatched');
   assert.equal(beforeClickCalls, 0);
   assert.ok(!calls.includes('execute:click'));
+  assert.deepEqual(calls, ['execute:tab_new', 'execute:tab_close']);
+  assert.deepEqual(sleeps, [1500, 1250, 1250, 1250, 1500, 1500, 1500]);
 });
 
 await test('driveBrowserSend calls beforeClick once, immediately before the single click, and publishes on a matching CreateTweet', async () => {
@@ -383,8 +431,7 @@ const mdBrowser = ({ composer, after, rows, details }) => ({
 });
 const originalSend = { intentUrl: act.buildIntentUrl({ action: 'original', text: POST_TEXT }), expectedText: POST_TEXT, action: 'original' };
 
-// An intent dialog mounts before its composer textbox hydrates: the first `dialogPolls`
-// composer observations carry no textbox, then the prefilled composer appears.
+// The first `dialogPolls` observations show the initial dialog, then the hydrated composer appears.
 const DIALOG_ONLY = { active_tab: 'tab-2', snapshot: '- dialog "New post"\n  - button "Post"', refs: { p: { name: 'Post', role: 'button' } } };
 function hydratingBrowser({ dialog = DIALOG_ONLY, hydrated, after = hydrated, dialogPolls = 4, calls = [], sleeps = [], requests = [], detailFor = () => null }) {
   let observed = 0;
@@ -408,6 +455,33 @@ function hydratingBrowser({ dialog = DIALOG_ONLY, hydrated, after = hydrated, di
     getNetwork: async (pageId, reqid) => detailFor(reqid),
     sleep: async (ms) => { sleeps.push(ms); },
   };
+}
+
+for (const [poll, readDelays] of [[3, [1500, 1250, 1250]], [5, [1500, 1250, 1250, 1250, 1500]]]) {
+  await test(`driveBrowserSend waits for reply context on poll ${poll} before clicking`, async () => {
+    const calls = [];
+    const sleeps = [];
+    const targetTweetId = '555100';
+    const result = await act.driveBrowserSend({
+      intentUrl: act.buildIntentUrl({ action: 'reply', text: POST_TEXT, targetTweetId }),
+      expectedText: POST_TEXT, action: 'reply', targetTweetId, targetAuthor: 'builder',
+    }, {
+      ...hydratingBrowser({
+        calls, sleeps,
+        dialog: postComposer(), hydrated: postComposer('Replying to @builder'), dialogPolls: poll - 1,
+        requests: [createTweetEntry(13)],
+        detailFor: () => createTweetDetail({ text: POST_TEXT, replyTo: targetTweetId, restId: FRESH_ID }),
+      }),
+      beforeClick: () => {
+        assert.deepEqual(sleeps, readDelays);
+        calls.push('beforeClick');
+      },
+    });
+    assert.equal(result.outcome, 'published');
+    assert.equal(result.reason, 'createtweet_response');
+    assert.equal(result.evidence.outputTweetId, FRESH_ID);
+    assert.deepEqual(calls, ['execute:tab_new', 'beforeClick', 'execute:click', 'execute:tab_close']);
+  });
 }
 
 await test('driveBrowserSend waits for a late-hydrating Original composer before clicking', async () => {
