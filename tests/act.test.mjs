@@ -92,6 +92,64 @@ await test('findSendButtonRef prefers Post/Reply and skips Schedule', () => {
   assert.equal(act.findSendButtonRef({ refs: { a: { name: 'Schedule post', role: 'button' } } }), null);
 });
 
+await test('composerPrefillMatches normalizes line splits, whitespace and curly quotes', () => {
+  const single = 'Session retries need a bounded budget and a visible attempt id.';
+  assert.equal(act.composerPrefillMatches(`textbox: ${single}`, single), true);
+  assert.equal(act.composerPrefillMatches(`textbox: ${single.replace(/ /g, '   ')}`, single), true);
+
+  // The accessibility tree splits a multi-line draft into separate StaticText nodes.
+  const multi = 'Short hook line\n\nSecond paragraph that carries the rest of the approved text.';
+  const splitSnapshot = [
+    '- dialog "New post"',
+    '  - StaticText "Short hook line"',
+    '  - StaticText "Second paragraph that carries the rest of the approved text."',
+  ].join('\n');
+  assert.equal(act.composerPrefillMatches(splitSnapshot, multi), true);
+  assert.equal(act.composerPrefillMatches(`textbox: ${multi}`, multi), true);
+  // A Quote draft keeps the source URL on its own line after a blank line.
+  const quote = 'Caching hides retries.\n\nhttps://x.com/builder/status/555300';
+  assert.equal(act.composerPrefillMatches('- StaticText "Caching hides retries."\n- StaticText "https://x.com/builder/status/555300"', quote), true);
+
+  // Curly quotes and apostrophes in the snapshot must not defeat the comparison.
+  const straight = 'It\'s a "builder" note about retries and budgets.';
+  assert.equal(act.composerPrefillMatches('textbox: It\u2019s a \u201cbuilder\u201d note about retries and budgets.', straight), true);
+  assert.equal(act.composerPrefillMatches(`textbox: ${straight}`, 'It\u2019s a \u201cbuilder\u201d note about retries and budgets.'), true);
+
+  // Wrong, empty and partially matching composers are still refused.
+  assert.equal(act.composerPrefillMatches('textbox: some other draft', single), false);
+  assert.equal(act.composerPrefillMatches('', single), false);
+  assert.equal(act.composerPrefillMatches(`textbox: ${single}`, ''), false);
+  assert.equal(act.composerPrefillMatches(`textbox: ${single}`, '   \n  '), false);
+  assert.equal(act.composerPrefillMatches('- StaticText "Short hook line"\n- StaticText "A totally different second paragraph here"', multi), false);
+  assert.equal(act.composerPrefillMatches('- StaticText "Short hook line"', multi), false);
+});
+
+await test('composerPrefillMatches requires the complete approved text, not a prefix', () => {
+  // A shared opening with a changed ending must never pass the send gate.
+  const approved = 'Short hook line\n\nSecond paragraph that carries the rest of the approved text.';
+  const changedEnding = [
+    '- StaticText "Short hook line"',
+    '- StaticText "Second paragraph that carries a completely different conclusion."',
+  ].join('\n');
+  assert.equal(act.composerPrefillMatches(changedEnding, approved), false);
+
+  // A truncated draft that drops the approved conclusion must not pass either.
+  const missingConclusion = '- StaticText "Short hook line"';
+  assert.equal(act.composerPrefillMatches(missingConclusion, approved), false);
+
+  // Single-line drafts are compared in full, so an edited tail is refused.
+  const approvedSingle = 'The split-pane side conversation looks handy. Nice release!';
+  assert.equal(act.composerPrefillMatches('textbox: The split-pane side conversation looks handy. Bad release!', approvedSingle), false);
+  assert.equal(act.composerPrefillMatches('textbox: The split-pane side conversation looks handy.', approvedSingle), false);
+  assert.equal(act.composerPrefillMatches(`textbox: ${approvedSingle}`, approvedSingle), true);
+
+  // A Quote composer appends the source URL after the approved text, which keeps
+  // the approved text contiguous and therefore still matches.
+  assert.equal(act.composerPrefillMatches(
+    'textbox: Caching hides retries.\n\nhttps://x.com/builder/status/555300',
+    'Caching hides retries.'), true);
+});
+
 await test('driveBrowserSend returns not_sent when the Post button is missing', async () => {
   const result = await act.driveBrowserSend({
     intentUrl: 'https://x.com/intent/post?text=hi', expectedText: 'hi', action: 'original',
@@ -324,6 +382,128 @@ const mdBrowser = ({ composer, after, rows, details }) => ({
   },
 });
 const originalSend = { intentUrl: act.buildIntentUrl({ action: 'original', text: POST_TEXT }), expectedText: POST_TEXT, action: 'original' };
+
+// An intent dialog mounts before its composer textbox hydrates: the first `dialogPolls`
+// composer observations carry no textbox, then the prefilled composer appears.
+const DIALOG_ONLY = { active_tab: 'tab-2', snapshot: '- dialog "New post"\n  - button "Post"', refs: { p: { name: 'Post', role: 'button' } } };
+function hydratingBrowser({ dialog = DIALOG_ONLY, hydrated, after = hydrated, dialogPolls = 4, calls = [], sleeps = [], requests = [], detailFor = () => null }) {
+  let observed = 0;
+  let clicked = false;
+  return {
+    now: () => NOW,
+    observe: async () => {
+      observed += 1;
+      if (observed === 1) return { active_tab: 'tab-1', snapshot: '', refs: {} };
+      if (clicked) return after;
+      return observed - 1 <= dialogPolls ? dialog : hydrated;
+    },
+    execute: async (tab, actions) => {
+      calls.push(`execute:${actions[0].op}`);
+      if (actions[0].op === 'tab_new') return { final_state: { active_tab: 'tab-2' } };
+      if (actions[0].op === 'click') clicked = true;
+      return { final_state: {} };
+    },
+    listPages: async () => ({ raw: '1: https://x.com/intent/post' }),
+    listNetwork: async () => ({ requests }),
+    getNetwork: async (pageId, reqid) => detailFor(reqid),
+    sleep: async (ms) => { sleeps.push(ms); },
+  };
+}
+
+await test('driveBrowserSend waits for a late-hydrating Original composer before clicking', async () => {
+  const calls = [];
+  const sleeps = [];
+  const result = await act.driveBrowserSend(originalSend, hydratingBrowser({
+    calls,
+    sleeps,
+    hydrated: postComposer(),
+    requests: [createTweetEntry(11)],
+    detailFor: () => createTweetDetail({ text: POST_TEXT, restId: FRESH_ID }),
+  }));
+  assert.equal(result.outcome, 'published');
+  assert.equal(result.reason, 'createtweet_response');
+  assert.equal(result.evidence.outputTweetId, FRESH_ID);
+  assert.ok(calls.includes('execute:click'), 'the hydrated composer is clicked');
+  // Four initial polls, then exactly one extra read-only poll before the click.
+  assert.deepEqual(sleeps.slice(0, 6), [1500, 1250, 1250, 1250, 1500, 4000]);
+});
+
+await test('driveBrowserSend waits for a late-hydrating Quote composer before clicking', async () => {
+  const quoteText = 'Caching hides retries.';
+  const quoteSource = 'https://x.com/builder/status/555300';
+  const calls = [];
+  const result = await act.driveBrowserSend({
+    intentUrl: act.buildIntentUrl({ action: 'quote', text: quoteText, targetUrl: quoteSource }),
+    expectedText: quoteText, action: 'quote', targetTweetId: '555300',
+  }, hydratingBrowser({
+    calls,
+    hydrated: {
+      active_tab: 'tab-2',
+      snapshot: `textbox: ${quoteText}\n\n${quoteSource}`,
+      refs: { t: { name: 'Post text', role: 'textbox' }, p: { name: 'Post', role: 'button' } },
+    },
+    requests: [createTweetEntry(12)],
+    detailFor: () => ({
+      request: { postData: JSON.stringify({ variables: { tweet_text: `${quoteText}\n\n${quoteSource}`, attachment_url: quoteSource } }) },
+      response: { body: JSON.stringify({ data: { create_tweet: { tweet_results: { result: { rest_id: FRESH_ID } } } } }) },
+    }),
+  }));
+  assert.equal(result.outcome, 'published');
+  assert.equal(result.reason, 'createtweet_response');
+  assert.equal(result.evidence.outputTweetId, FRESH_ID);
+  assert.ok(calls.includes('execute:click'));
+});
+
+await test('driveBrowserSend refuses a composer that never hydrates and never clicks', async () => {
+  const calls = [];
+  let beforeClickCalls = 0;
+  const result = await act.driveBrowserSend(originalSend, {
+    ...hydratingBrowser({ calls, hydrated: postComposer(), dialogPolls: Infinity }),
+    beforeClick: () => { beforeClickCalls += 1; },
+  });
+  assert.equal(result.outcome, 'not_sent');
+  assert.equal(result.reason, 'composer_prefill_mismatch');
+  assert.equal(result.evidence.sendBoundaryCrossed, false);
+  assert.equal(result.evidence.notSentProof.kind, 'mutation_not_dispatched');
+  assert.equal(beforeClickCalls, 0);
+  assert.ok(!calls.includes('execute:click'));
+  assert.ok(calls.includes('execute:tab_close'), 'composer tab is closed on every exit');
+});
+
+await test('driveBrowserSend refuses a composer whose approved ending was edited', async () => {
+  const calls = [];
+  let beforeClickCalls = 0;
+  const edited = `${POST_TEXT.slice(0, Math.max(1, POST_TEXT.length - 12))}something else`;
+  const result = await act.driveBrowserSend(originalSend, {
+    ...hydratingBrowser({
+      calls,
+      hydrated: { active_tab: 'tab-2', snapshot: `textbox: ${edited}`, refs: { t: { name: 'Post text', role: 'textbox' }, p: { name: 'Post', role: 'button' } } },
+    }),
+    beforeClick: () => { beforeClickCalls += 1; },
+  });
+  assert.equal(result.outcome, 'not_sent');
+  assert.equal(result.reason, 'composer_prefill_mismatch');
+  assert.equal(result.evidence.sendBoundaryCrossed, false);
+  assert.equal(beforeClickCalls, 0);
+  assert.ok(!calls.includes('execute:click'), 'no click may be dispatched for unapproved text');
+});
+
+await test('driveBrowserSend refuses a hydrated composer whose prefill text differs', async () => {
+  const calls = [];
+  let beforeClickCalls = 0;
+  const result = await act.driveBrowserSend(originalSend, {
+    ...hydratingBrowser({
+      calls,
+      hydrated: { active_tab: 'tab-2', snapshot: 'textbox: some other draft', refs: { t: { name: 'Post text', role: 'textbox' }, p: { name: 'Post', role: 'button' } } },
+    }),
+    beforeClick: () => { beforeClickCalls += 1; },
+  });
+  assert.equal(result.outcome, 'not_sent');
+  assert.equal(result.reason, 'composer_prefill_mismatch');
+  assert.equal(result.evidence.sendBoundaryCrossed, false);
+  assert.equal(beforeClickCalls, 0);
+  assert.ok(!calls.includes('execute:click'));
+});
 
 await test('driveBrowserSend publishes from markdown devtools output and ignores non-POST CreateTweets', async () => {
   const sizes = [];

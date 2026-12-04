@@ -13,20 +13,22 @@ export function replyOutputSchema(packet = {}) {
       finalText: { type: 'string' },
       behavior: { ...WRITER_BEHAVIOR_SCHEMA, type: ['object', 'null'] },
       replyReview: {
-        type: 'object', additionalProperties: false, required: ['candidates', 'selection', 'reason'],
+        type: 'object', additionalProperties: false, required: ['candidates', 'selection', 'checks', 'reason'],
         properties: {
           candidates: { type: 'array', minItems: 2, maxItems: 2, items: {
-            type: 'object', additionalProperties: false, required: ['id', 'text', 'checks'],
-            properties: {
-              id: { enum: ['A', 'B'] }, text: { type: 'string' },
-              checks: { type: 'array', minItems: 16, maxItems: 16, items: {
-                type: 'object', additionalProperties: false, required: ['rule', 'status', 'detail'],
-                properties: { rule: { type: 'integer', minimum: 1, maximum: 16 },
-                  status: { enum: ['PASS', 'FAIL', 'UNCERTAIN'] }, detail: { type: 'string' } },
-              } },
-            },
+            type: 'object', additionalProperties: false, required: ['id', 'text'],
+            properties: { id: { enum: ['A', 'B'] }, text: { type: 'string' } },
           } },
-          selection: { enum: ['A', 'B', null] }, reason: { type: 'string' },
+          selection: { enum: ['A', 'B', null] },
+          checks: {
+            type: 'object', additionalProperties: false,
+            required: ['fitsMoment', 'groundedFacts', 'notParrotingSource', 'naturalClarity'],
+            properties: {
+              fitsMoment: { type: 'boolean' }, groundedFacts: { type: 'boolean' },
+              notParrotingSource: { type: 'boolean' }, naturalClarity: { type: 'boolean' },
+            },
+          },
+          reason: { type: 'string' },
         },
       },
       evidenceUsed: { type: 'array', items: { type: 'string' } },
@@ -89,7 +91,6 @@ export function projectReplyPacket(packet) {
     ...(packet.writingStrategy ? { writingStrategy: packet.writingStrategy } : {}),
     ...(packet.topicBrief ? { topicBrief: packet.topicBrief } : {}),
     ...(Array.isArray(packet.recentReplies) && packet.recentReplies.length ? { recentReplies: packet.recentReplies.slice(0, 6) } : {}),
-    ...(packet.dynamicExperiment ? { dynamicExperiment: packet.dynamicExperiment } : {}),
     promptDocument: 'docs/REPLY_GENERATION_PROMPT_V2.md',
   };
 }
@@ -100,19 +101,22 @@ export function normalizeReplyOutput(output, pipeline) {
   if (pipeline !== 'reply') return output;
   if (output?.pipeline != null && output.pipeline !== 'reply') throw new Error('Reply Writer pipeline mismatch.');
   const audit = output?.replyReview;
+  const checks = audit?.checks;
   if (!audit || typeof audit !== 'object' || !Array.isArray(audit.candidates)
-    || audit.candidates.length !== 2 || new Set(audit.candidates.map(item => item.id)).size !== 2
-    || audit.candidates.some(item => !['A', 'B'].includes(item.id)
-      || !Array.isArray(item.checks) || item.checks.length !== 16
-      || new Set(item.checks.map(check => check.rule)).size !== 16
-      || item.checks.some(check => !Number.isInteger(check.rule) || check.rule < 1 || check.rule > 16
-        || !['PASS', 'FAIL', 'UNCERTAIN'].includes(check.status)))) {
-    throw new Error('Reply Writer must return two candidates with all 16 checks.');
+    || audit.candidates.length !== 2
+    || new Set(audit.candidates.map(item => item?.id)).size !== 2
+    || audit.candidates.some(item => !['A', 'B'].includes(item?.id) || typeof item.text !== 'string')
+    || typeof audit.reason !== 'string'
+    || !checks || typeof checks !== 'object'
+    || typeof checks.fitsMoment !== 'boolean' || typeof checks.groundedFacts !== 'boolean'
+    || typeof checks.notParrotingSource !== 'boolean' || typeof checks.naturalClarity !== 'boolean') {
+    throw new Error('Reply Writer must return two candidates and four boolean checks.');
   }
   if (output.decision === 'POST') {
     const selected = audit.candidates.find(item => item.id === audit.selection);
-    if (!selected || !selected.text?.trim() || output.finalText !== selected.text
-      || selected.checks.some(check => check.status !== 'PASS')) {
+    if (!selected || !selected.text.trim() || output.finalText !== selected.text
+      || checks.fitsMoment !== true || checks.groundedFacts !== true
+      || checks.notParrotingSource !== true || checks.naturalClarity !== true) {
       throw new Error('Reply public text must exactly match its passing selected candidate.');
     }
   } else if (output.decision !== 'DO_NOT_POST' || output.finalText !== '' || audit.selection !== null || output.behavior !== null) {
@@ -124,5 +128,5 @@ export function normalizeReplyOutput(output, pipeline) {
 export function replyWorkflowInstruction(mode = 'profile') {
   return mode === 'operator'
     ? 'Reply writer mode is operator: write the reply yourself using the Reply contract, then use the existing act flow. No separate Writer call is needed.'
-    : 'Reply writer mode is profile: call reply-generate through the saved reply_writer model with runId/sessionId, target URL/ID, exact card.sourceText and optional suggested ACT behavior. Omit conversationContext to let preparation collect up to 20 observed replies. Supply valid observed context or linked-source/image evidence when useful. The Writer chooses the fitting act. If generated and effortless on first read (no cryptic metaphors/riddles and no uninvited launch interrogation), pass its unchanged text, saved behavior, draftId and writerInvocationId to act; if wording needs repair, rerun reply-generate once with specific feedback rather than rewriting it yourself. If skipped, move on. For reply_input_invalid, correct the input or omit malformed conversationContext and retry preparation. Do not permanently skip a source because of a command-format error. Other recoverable pre-send errors also permit a corrected retry with the same Writer. If the same error repeats without progress, defer with an expiry and report the blocker. Never retry an uncertain public send or silently write with another model. For Originals, Threads and Quotes, route and create a saved draft, then call writer-generate with its key and current runId/sessionId. Use its selected Writer text unchanged. For Quotes pass draftId, writerInvocationId, saved text and behavior through act. The reviewed saved draft must match. Originals and Threads retain the approved queue flow. You orchestrate and select opportunities. Do not replace the selected Writer with your own public prose.';
+    : 'Reply writer mode is profile: call reply-generate through the saved reply_writer model with runId/sessionId, target URL/ID, exact card.sourceText and optional suggested ACT behavior. Omit conversationContext to let preparation collect up to 20 observed replies. Supply valid observed context or linked-source/image evidence when useful. The Writer chooses the fitting act. If generated and natural on first read (no source parroting, cryptic metaphors/riddles, or uninvited launch interrogation), pass its unchanged text, saved behavior, draftId and writerInvocationId to act; if wording needs repair, rerun reply-generate once with specific feedback rather than rewriting it yourself. If skipped, move on. For reply_input_invalid, correct the input or omit malformed conversationContext and retry preparation. Do not permanently skip a source because of a command-format error. Other recoverable pre-send errors also permit a corrected retry with the same Writer. If the same error repeats without progress, defer with an expiry and report the blocker. Never retry an uncertain public send or silently write with another model. For Originals, Threads and Quotes, route and create a saved draft, then call writer-generate with its key and current runId/sessionId. Use its selected Writer text unchanged. For Quotes pass draftId, writerInvocationId, saved text and behavior through act. The reviewed saved draft must match. Originals and Threads retain the approved queue flow. You orchestrate and select opportunities. Do not replace the selected Writer with your own public prose.';
 }

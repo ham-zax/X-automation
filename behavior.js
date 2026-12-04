@@ -247,7 +247,14 @@ export function writerSelectedBehavior(input, { pipeline, personaVersion = '' } 
       throw new Error(`Writer selected an invalid behavior.${field}.`);
     }
   }
-  const checked = validateBehaviorDecision({ ...input, decision: 'ACT', selectionSource: 'editorial_ai', personaModelVersion: personaVersion }, { pipeline, requireAct: true });
+  // A Writer that declares a non-neutral affect has chosen a performed stance,
+  // not a known private feeling. normalizeBehaviorDecision already defaults an
+  // absent provenance to strategic; an explicit 'none' is the same contradiction,
+  // so normalize it here instead of failing the generation and forcing a retry.
+  const declared = input?.affectStrategy && input.affectStrategy !== 'neutral' && input.affectProvenance === 'none'
+    ? { ...input, affectProvenance: 'strategic' }
+    : input;
+  const checked = validateBehaviorDecision({ ...declared, decision: 'ACT', selectionSource: 'editorial_ai', personaModelVersion: personaVersion }, { pipeline, requireAct: true });
   if (!checked.valid) throw new Error(`Invalid Writer behavior: ${checked.errors.join(' ')}`);
   return checked.behavior;
 }

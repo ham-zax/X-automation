@@ -1,5 +1,28 @@
 # Future improvement proposals
 
+## Staged voice and system overhaul, 13 November
+
+T3 worktrees for `x_test` start without `node_modules`, so worker test runs fail
+with `ERR_MODULE_NOT_FOUND: dotenv` until the worker links the main checkout's
+`node_modules`. Proposal: configure a worktree setup command that symlinks
+`/home/ubuntu/repo/x_test/node_modules` into new worktrees automatically.
+
+`getPerformanceSnapshot(limit)` in `store.js` sorts by `ORDER BY p.published_at DESC`,
+so `account_analytics` rows with `published_at IS NULL` sort in arbitrary row
+order and cut off newer captures once `post_metrics` exceeds `limit`. Proposal:
+order by `COALESCE(p.published_at, p.captured_at) DESC` after verifying dashboard
+consumers that expect publication order.
+
+`listEngagementItems` returns decoded queue items without candidate `source` text,
+requiring `readScoutInput` to look up `getCandidate(item.candidateKey)` per active
+conversation. Proposal: project candidate source text directly in the shared
+engagement query if active-conversation volume grows.
+
+`composerPrefillMatches` in `act.js` only falls back to multi-line matching when
+the first non-empty line is under 30 characters. Proposal: if a long first line
+wraps across multiple accessibility `StaticText` nodes in production, match on
+sequential normalized chunks while keeping `sendBoundaryCrossed: false` on failure.
+
 ## Reply contract integration, 31 October
 
 The compact Reply contract is now integrated. An old offline fixture still used

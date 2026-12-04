@@ -43,12 +43,12 @@ const RESULT_FIELDS = ['schemaVersion','sessionId','outcome','recordedPosts','re
 const COLLECTION_OUTCOMES = new Set(['collected','zero_with_access','blocked']);
 const boundedError = value => String(value?.message || value || 'unknown error').trim().slice(0,500);
 // The collector follows the same operator selection as the Growth agent, so a
-// model change in growth-agent.yaml reaches both. A missing, unreadable or
-// non-Codex config keeps the previous hardcoded selection instead of failing
-// the collection.
+// model change in growth-agent.yaml reaches both. Codex and the claive Pi engine
+// are supported; an unreadable or unsupported config keeps the Codex default
+// instead of failing the collection.
 const DEFAULT_GROWTH_CONFIG_FILE = path.join(repo,'ops/systemd/arm/growth-agent.yaml');
 async function analyticsRuntimeSelection() {
-  const fallback = { model:'gpt-6.1-terra', reasoning:'low' };
+  const fallback = { engine:'codex', provider:null, model:'gpt-6.1-terra', reasoning:'low' };
   try {
     const env = { ...process.env };
     if (!env.X_GROWTH_CONFIG_FILE && existsSync(DEFAULT_GROWTH_CONFIG_FILE)) {
@@ -56,10 +56,19 @@ async function analyticsRuntimeSelection() {
     }
     const { runtimeConfig } = await import('./growth_agent_runner.js');
     const config = runtimeConfig(env);
-    const codex = config.runtime === 'codex'
-      || (config.runtime === 'claive' && config.claiveEngine === 'codex');
-    if (!codex) return fallback;
-    return { model: config.model || 'gpt-6.1-terra', reasoning: config.reasoning || 'low' };
+    const engine = config.runtime === 'claive' ? config.claiveEngine : config.runtime;
+    if (!['codex','pi'].includes(engine)) return fallback;
+    const configured = String(config.model || '').trim();
+    if (engine === 'pi') {
+      // Pi takes provider and model separately; the operator config carries them
+      // as one provider/model string.
+      const slash = configured.indexOf('/');
+      const provider = slash > 0 ? configured.slice(0, slash) : 'opencode2api';
+      const model = slash > 0 ? configured.slice(slash + 1) : configured;
+      if (!model) return fallback;
+      return { engine, provider, model, reasoning: config.reasoning || 'max' };
+    }
+    return { engine, provider:null, model: configured || 'gpt-6.1-terra', reasoning: config.reasoning || 'low' };
   } catch {
     return fallback;
   }
@@ -126,8 +135,12 @@ try {
   if (!existsSync(bin)) throw new Error('Claive binary not found');
   const selection = await analyticsRuntimeSelection();
   const args = ['run','--workspace',repo,'--prompt-file',promptFile,
-    '--label','XGrowth daily analytics collector','--engine','codex',
-    '--model',selection.model,'--reasoning-effort',selection.reasoning,'--web'];
+    '--label','XGrowth daily analytics collector','--engine',selection.engine];
+  if (selection.provider) args.push('--provider',selection.provider);
+  args.push('--model',selection.model,'--reasoning-effort',selection.reasoning);
+  // The Pi adapter rejects --web. Its browser access is the agent-browser CLI
+  // named in the collector prompt, so the flag is only for the Codex engine.
+  if (selection.engine !== 'pi') args.push('--web');
   const child=spawn(bin,args,{cwd:repo,stdio:'inherit',env:{...process.env,
     CLAIVE_CODEX_YOLO:'1',CLAIVE_CODEX_USE_USER_CONFIG:'1',
     X_GROWTH_ANALYTICS_RESULT_FILE:resultFile,X_GROWTH_ANALYTICS_SESSION_ID:sessionId},});

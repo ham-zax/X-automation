@@ -313,7 +313,7 @@ function armScore(stats, { candidateKey, armId, totalPulls, domains, exploratory
   return mean + 0.55 * Math.sqrt(Math.log(total) / Math.max(1, stats.pulls)) + domainBoost + questionPenalty + jitter * 0.08;
 }
 
-function readRecentReplyHistory(store, limit = 6) {
+export function readRecentReplyHistory(store, limit = 6) {
   const merged = [];
   try {
     if (typeof store.listRecentPublishedReplies === 'function') {

@@ -67,7 +67,7 @@ test('invalid YAML fails closed and no config preserves environment selection', 
   assert.equal(growthRoleConfig('writer', {}), null);
 });
 
-test('the committed ARM config selects native Codex gpt-6.1-terra at low for the operator and every role', () => {
+test('the committed ARM config runs the claive Pi engine at max: paid DeepSeek for the operator, free DeepSeek for every role', () => {
   const file = path.join(root, 'ops/systemd/arm/growth-agent.yaml');
   const env = { X_GROWTH_CONFIG_FILE: file };
   const config = loadGrowthConfig({ env });
@@ -81,17 +81,19 @@ test('the committed ARM config selects native Codex gpt-6.1-terra at low for the
   assert.equal(config.runtimes.codex.codexHome, undefined);
   const resolved = runtimeConfig(env);
   assert.equal(resolved.runtime, 'claive');
-  assert.equal(resolved.claiveEngine, 'codex');
-  assert.equal(resolved.model, 'gpt-6.1-terra');
-  assert.equal(resolved.reasoning, 'low');
+  assert.equal(resolved.claiveEngine, 'pi');
+  assert.equal(resolved.model, 'mistral/deepseek-v4-1-flash-1017');
+  assert.equal(resolved.reasoning, 'max');
+  assert.equal(resolved.thinking, 'max');
   assert.equal(resolved.windowMinutes, 12);
   for (const role of ['continuous_scan', 'editorial_scan', 'editorial_final', 'audience_review',
     'writer', 'reply_writer', 'content_review']) {
     const roleConfig = growthRoleConfig(role, env);
     assert.equal(roleConfig.sourceRole, role, role);
-    assert.equal(roleConfig.runtime, 'codex', role);
-    assert.equal(roleConfig.model, 'gpt-6.1-terra', role);
-    assert.equal(roleConfig.reasoning, 'low', role);
+    assert.equal(roleConfig.runtime, 'pi', role);
+    assert.equal(roleConfig.model, 'opencode2api/deepseek-v4.1-flash-free', role);
+    assert.equal(roleConfig.reasoning, 'max', role);
+    assert.equal(roleConfig.fallback, undefined, `${role} must not configure a fallback`);
   }
 });
 

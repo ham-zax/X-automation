@@ -58,7 +58,12 @@ const promptArg = process.argv.indexOf('--prompt-file');
 const promptFile = promptArg >= 0 ? process.argv[promptArg + 1] : '';
 let prompt = '';
 try { prompt = fs.readFileSync(promptFile, 'utf8'); } catch {}
+const engineArg = process.argv.indexOf('--engine');
+const engine = engineArg >= 0 ? process.argv[engineArg + 1] : '';
+const hasWeb = process.argv.includes('--web');
 const checks = {
+  // The installed Pi adapter rejects --web, so the flag must not reach it.
+  webFlagValid: engine === 'pi' ? !hasWeb : hasWeb,
   absoluteResultFile: typeof resultFile === 'string' && path.isAbsolute(resultFile),
   resultNamed: typeof resultFile === 'string' && path.basename(resultFile) === 'result.json',
   privatePromptDir: Boolean(process.env.TMPDIR) && promptFile.startsWith(process.env.TMPDIR + path.sep),

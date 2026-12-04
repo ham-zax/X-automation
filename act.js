@@ -294,6 +294,42 @@ function findTextboxRef(observeResult) {
   return null;
 }
 
+// Accessibility snapshots reflow the composer: line breaks become separate
+// StaticText nodes, whitespace runs collapse, and curly quotes are normalized.
+// Compare on that normalized form so an exact prefill is not read as a mismatch.
+function normalizeComposerText(value) {
+  return String(value || '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export function composerPrefillMatches(snapshot, expectedText) {
+  const expected = normalizeComposerText(expectedText);
+  if (!expected) return false;
+  const observed = normalizeComposerText(snapshot);
+  if (!observed) return false;
+  // The complete approved text must be present. A prefix match would accept a
+  // composer whose ending was edited, truncated, or replaced, and the send
+  // boundary would then publish text nobody approved.
+  if (observed.includes(expected)) return true;
+  // Accessibility snapshots interleave node labels between draft lines, so a
+  // multi-line draft is not one contiguous run. Every complete line must still
+  // appear, in order and in full; matching prefixes only would accept a changed
+  // ending or a missing final paragraph.
+  const lines = String(expectedText).split('\n').map(normalizeComposerText).filter(Boolean);
+  if (lines.length < 2) return false;
+  let cursor = 0;
+  for (const line of lines) {
+    const at = observed.indexOf(line, cursor);
+    if (at < 0) return false;
+    cursor = at + line.length;
+  }
+  return true;
+}
+
 function accountHandle() {
   return String(process.env.X_ACCOUNT || 'ham_zax').replace(/^@/, '');
 }
@@ -457,20 +493,28 @@ async function runComposerSend({ intentUrl, expectedText, action, targetAuthor =
   state.tab = tab;
   // An X intent tab can open before its prefilled composer becomes visible.
   // Re-observe only: no typing, clicking, or retrying a public mutation here.
-  const normalizedExpected = String(expectedText || '').trim().slice(0, 60).toLowerCase();
   let observed;
   let snapshot = '';
-  let snapshotLower = '';
   for (const readDelayMs of [1500, 1250, 1250, 1250]) {
     await env.sleep(readDelayMs);
     observed = await env.observe(tab, 'full');
     snapshot = snapshotText(observed);
-    snapshotLower = snapshot.toLowerCase();
-    if (normalizedExpected && snapshotLower.includes(normalizedExpected.slice(0, 30))) break;
+    if (composerPrefillMatches(snapshot, expectedText)) break;
   }
-  if (!normalizedExpected || !snapshotLower.includes(normalizedExpected.slice(0, 30))) {
+  // Under load the intent dialog mounts before its composer textbox hydrates, so the
+  // prefill is still absent after the first four polls. Keep observing read-only.
+  if (!composerPrefillMatches(snapshot, expectedText) && !findTextboxRef(observed)) {
+    for (let poll = 0; poll < 3; poll++) {
+      await env.sleep(1500);
+      observed = await env.observe(tab, 'full');
+      snapshot = snapshotText(observed);
+      if (composerPrefillMatches(snapshot, expectedText)) break;
+    }
+  }
+  if (!composerPrefillMatches(snapshot, expectedText)) {
     return notSent('composer_prefill_mismatch', 'mutation_not_dispatched', 'Composer prefill does not match the approved text; no click was attempted.', tab, { intentUrl, snapshotExcerpt: snapshot.slice(0, 800) });
   }
+  const snapshotLower = snapshot.toLowerCase();
   if (action === 'reply' && targetAuthor) {
     const authorLower = String(targetAuthor).replace(/^@/, '').toLowerCase();
     const hasContext = snapshotLower.includes('replying')

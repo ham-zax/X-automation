@@ -13,17 +13,22 @@ schedule:
 ai:
   totalTimeoutMs: 240000
 
-# Native Codex only. No codexHome, sandbox or network override: the runtime uses
-# ~/.codex and the safe read-only role defaults.
+# Codex launch override only. The operator and roles now run on the claive Pi
+# engine, which resolves its own provider configuration. No codexHome, sandbox
+# or network override: Codex keeps ~/.codex and the safe read-only role defaults.
 runtimes:
   codex:
     binaryPath: /home/ubuntu/.local/bin/codex
 
+# Operator: claive Pi engine on the paid DeepSeek V4.1 provider. The operator
+# makes many turns per block, so it takes the faster paid endpoint (11s median
+# versus 43s free). No fallback: a provider failure stops the block instead of
+# silently switching models.
 operator:
   runtime: claive
-  engine: codex
-  model: gpt-6.1-terra
-  reasoning: low
+  engine: pi
+  model: mistral/deepseek-v4-1-flash-1017
+  reasoning: max
   replyWriterMode: profile
   browserTarget: linux
   browserInterface: agent-browser-cli
@@ -32,32 +37,34 @@ operator:
   cdpPort: '9222'
   windowMinutes: 12
 
+# Roles: free DeepSeek V4.1 Flash. These are single-shot writing and review
+# calls, where the free endpoint's slower latency stays inside the block budget.
 roles:
   continuous_scan:
-    runtime: codex
-    model: gpt-6.1-terra
-    reasoning: low
+    runtime: pi
+    model: opencode2api/deepseek-v4.1-flash-free
+    reasoning: max
   editorial_scan:
-    runtime: codex
-    model: gpt-6.1-terra
-    reasoning: low
+    runtime: pi
+    model: opencode2api/deepseek-v4.1-flash-free
+    reasoning: max
   editorial_final:
-    runtime: codex
-    model: gpt-6.1-terra
-    reasoning: low
+    runtime: pi
+    model: opencode2api/deepseek-v4.1-flash-free
+    reasoning: max
   audience_review:
-    runtime: codex
-    model: gpt-6.1-terra
-    reasoning: low
+    runtime: pi
+    model: opencode2api/deepseek-v4.1-flash-free
+    reasoning: max
   writer:
-    runtime: codex
-    model: gpt-6.1-terra
-    reasoning: low
+    runtime: pi
+    model: opencode2api/deepseek-v4.1-flash-free
+    reasoning: max
   reply_writer:
-    runtime: codex
-    model: gpt-6.1-terra
-    reasoning: low
+    runtime: pi
+    model: opencode2api/deepseek-v4.1-flash-free
+    reasoning: max
   content_review:
-    runtime: codex
-    model: gpt-6.1-terra
-    reasoning: low
+    runtime: pi
+    model: opencode2api/deepseek-v4.1-flash-free
+    reasoning: max

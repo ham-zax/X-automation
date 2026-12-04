@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildScoutCards } from '../scout.js';
+import { DEFAULT_GROWTH_POLICY } from '../growth_product_policy.js';
+import { buildScoutCards, readScoutInput } from '../scout.js';
 
 const NOW = Date.parse('2026-10-08T12:00:00Z');
 const MIN = 60_000;
@@ -171,4 +172,200 @@ test('a fresh uncrowded builder post outranks a crowded mega-thread and names it
   assert.deepEqual(cards.map((card) => card.author), ['author50', 'author51']);
   assert.equal(cards[0].surfaceStrategy, 'early_root_reply');
   assert.equal(cards[1].surfaceStrategy, 'quote_or_peer_subreply');
+});
+
+function conversation(id, overrides = {}) {
+  return {
+    candidateKey: `https://x.com/peer${id}/status/${id}`,
+    targetUsername: `peer${id}`,
+    targetTweetId: String(id),
+    engagementKind: 'peer_subreply',
+    priority: 70 - id,
+    sourceUrl: `https://x.com/peer${id}/status/${id}`,
+    sourceText: `thread ${id}`,
+    ...overrides,
+  };
+}
+
+test('T0 mentions card surfaces ongoing conversations as bounded context', () => {
+  const conversations = Array.from({ length: 7 }, (_, i) => conversation(i));
+  const result = build({ activeConversations: conversations });
+  const t0 = result.cards.find((card) => card.tier === 'T0');
+
+  assert.equal(t0.activeConversationCount, 7);
+  assert.equal(t0.activeConversations.length, 5);
+  assert.deepEqual(t0.activeConversations.map((item) => item.targetUsername),
+    ['peer0', 'peer1', 'peer2', 'peer3', 'peer4']);
+});
+
+test('rest hours keep the conversation count while withholding the list and the rest reason', () => {
+  const result = build({
+    env: { X_GROWTH_SLEEP_START: '00:00', X_GROWTH_SLEEP_END: '23:59' },
+    activeConversations: [conversation(1), conversation(2)],
+  });
+  const t0 = result.cards.find((card) => card.tier === 'T0');
+
+  assert.equal(result.pace.activity.rest, true);
+  assert.equal(t0.activeConversationCount, 2);
+  assert.deepEqual(t0.activeConversations, []);
+  assert.match(t0.reason, /^Rest hours/);
+});
+
+test('T1 cards carry relationship context for the source author', () => {
+  const result = build({
+    attempts: [attempt('reply', 90, { candidateKey: 'https://x.com/author60/status/1' })],
+    candidates: [cand(60), cand(61)],
+    authorContext: {
+      author60: {
+        relationshipStage: 'responsive',
+        saturationPressure: 12,
+        saturationBand: 'low',
+        lastTargetResponseAt: NOW - 30 * MIN,
+        lastOurInteractionAt: NOW - 120 * MIN,
+      },
+    },
+  });
+  const cards = replyCards(result);
+  const tracked = cards.find((card) => card.author === 'author60');
+  const untracked = cards.find((card) => card.author === 'author61');
+
+  assert.deepEqual(tracked.relationshipContext, {
+    relationshipStage: 'responsive',
+    saturationPressure: 12,
+    saturationBand: 'low',
+    repliesLast24hToAuthor: 1,
+    lastInteractionAt: NOW - 90 * MIN,
+  });
+  assert.deepEqual(untracked.relationshipContext, {
+    relationshipStage: 'untracked',
+    saturationPressure: null,
+    saturationBand: null,
+    repliesLast24hToAuthor: 0,
+    lastInteractionAt: null,
+  });
+});
+
+test('a responsive relationship breaks a tie above an untracked peer', () => {
+  const result = build({
+    candidates: [cand(70), cand(71)],
+    authorContext: {
+      author71: { relationshipStage: 'mutual', saturationPressure: 10, saturationBand: 'low' },
+    },
+  });
+
+  assert.deepEqual(replyCards(result).map((card) => card.author), ['author71', 'author70']);
+});
+
+test('high one-way saturation ranks below an unsaturated peer without disqualifying the card', () => {
+  const result = build({
+    candidates: [cand(80), cand(81)],
+    authorContext: {
+      author80: { relationshipStage: 'interacted', saturationPressure: 72, saturationBand: 'meaningful' },
+      author81: { relationshipStage: 'untracked', saturationPressure: 8, saturationBand: 'low' },
+    },
+  });
+  const cards = replyCards(result);
+
+  assert.deepEqual(cards.map((card) => card.author), ['author81', 'author80']);
+  assert.equal(cards[1].action, 'reply');
+  assert.deepEqual(cards[1].eligibleActions, ['reply', 'quote']);
+  assert.equal(cards[1].relationshipContext.saturationPressure, 72);
+});
+
+function scoutStoreStub({ candidates = [], engagementItems = [], profiles = {}, events = {} } = {}) {
+  const calls = { listEngagementItems: [], getRelationshipProfile: [], listRelationshipEvents: [] };
+  const store = {
+    getGrowthProductPolicy: () => DEFAULT_GROWTH_POLICY,
+    getGrowthProductPolicyView: () => ({ audience: { selectivity: 100 } }),
+    getGrowthPerformanceAnalysis: () => null,
+    getDiscoverSnapshot: () => ({ fetchedAt: NOW - 5 * MIN }),
+    listCandidates: ({ source }) => (source === 'x' ? candidates : []),
+    listCandidateActions: () => [],
+    getCandidateDisposition: () => null,
+    getBlockingActAttemptForTarget: () => null,
+    getSourceMomentum: () => ({ current: null }),
+    listPublicationAttempts: () => [],
+    listEngagementItems: (options) => {
+      calls.listEngagementItems.push(options);
+      return engagementItems;
+    },
+    getRelationshipProfile: (username) => {
+      calls.getRelationshipProfile.push(username);
+      return profiles[username] || null;
+    },
+    listRelationshipEvents: (username, options) => {
+      calls.listRelationshipEvents.push({ username, options });
+      return events[username] || [];
+    },
+  };
+  return { store, calls };
+}
+
+test('readScoutInput gathers ongoing conversations and author context without mutating store state', () => {
+  const own = String(process.env.X_ACCOUNT || 'ham_zax').replace(/^@/, '').toLowerCase();
+  const row = (handle, id) => ({
+    key: `https://x.com/${handle}/status/${id}`,
+    source: 'x',
+    url: `https://x.com/${handle}/status/${id}`,
+    text: `post ${id}`,
+    timestamp: NOW - 30 * MIN,
+    niche: { score: 70 },
+    metrics: { views: 1000, likes: 10 },
+    viral: { tier: 'trending', viewsPerHour: 4000, engagementsPerHour: 100 },
+  });
+  const candidates = [row('AuthorA', 1), row('authorb', 2), row('authorc', 3), row(own, 4)];
+  const engagementItems = [
+    conversation(1),
+    conversation(2, { engagementKind: 'initial_reply' }),
+    conversation(3, { engagementKind: 'follow_up', source: { url: 'https://x.com/peer3/status/3', text: 'x'.repeat(600) } }),
+  ];
+  const profiles = {
+    authora: {
+      username: 'authora',
+      relationshipStage: 'responsive',
+      lastTargetResponseAt: NOW - 20 * MIN,
+      lastOurInteractionAt: NOW - 200 * MIN,
+    },
+  };
+  const events = { authorc: [{ eventType: 'our_reply', occurredAt: NOW - 2 * 24 * 60 * MIN }] };
+  const { store, calls } = scoutStoreStub({ candidates, engagementItems, profiles, events });
+  const before = JSON.stringify({ candidates, engagementItems, profiles, events });
+
+  const input = readScoutInput(store, { now: NOW });
+
+  assert.equal(JSON.stringify({ candidates, engagementItems, profiles, events }), before, 'store data is untouched');
+  assert.deepEqual(calls.listEngagementItems, [{ includeExpired: false, limit: 20 }]);
+  assert.deepEqual(input.activeConversations.map((item) => item.engagementKind), ['peer_subreply', 'follow_up']);
+  assert.equal(input.activeConversations[0].targetUsername, 'peer1');
+  assert.equal(input.activeConversations[1].sourceUrl, 'https://x.com/peer3/status/3');
+  assert.equal(input.activeConversations[1].sourceText.length, 400);
+  assert.notEqual(input.activeConversations[0], engagementItems[0], 'conversations are plain copies');
+
+  assert.deepEqual(Object.keys(input.authorContext), ['authora', 'authorb', 'authorc']);
+  assert.deepEqual(calls.getRelationshipProfile, ['authora', 'authorb', 'authorc']);
+  assert.deepEqual(calls.listRelationshipEvents.map((call) => call.username), ['authora', 'authorb', 'authorc']);
+  assert.deepEqual(calls.listRelationshipEvents[0].options, { limit: 200 });
+
+  assert.equal(input.authorContext.authora.relationshipStage, 'responsive');
+  assert.equal(input.authorContext.authora.saturationPressure, 0);
+  assert.equal(input.authorContext.authora.saturationBand, 'low');
+  assert.equal(input.authorContext.authora.lastTargetResponseAt, NOW - 20 * MIN);
+  assert.equal(input.authorContext.authora.lastOurInteractionAt, NOW - 200 * MIN);
+
+  assert.deepEqual(input.authorContext.authorb, {
+    relationshipStage: 'untracked',
+    saturationPressure: null,
+    saturationBand: null,
+    lastTargetResponseAt: null,
+    lastOurInteractionAt: null,
+  });
+
+  assert.equal(input.authorContext.authorc.relationshipStage, 'untracked');
+  assert.equal(input.authorContext.authorc.saturationPressure, 22);
+  assert.equal(input.authorContext.authorc.saturationBand, 'low');
+  assert.equal(input.authorContext.authorc.lastOurInteractionAt, NOW - 2 * 24 * 60 * MIN);
+
+  const cards = buildScoutCards({ ...input, limit: 10 }).cards.filter((card) => card.tier === 'T1');
+  assert.deepEqual(cards.map((card) => card.author), ['AuthorA', 'authorb', 'authorc']);
+  assert.equal(cards[0].relationshipContext.relationshipStage, 'responsive');
 });

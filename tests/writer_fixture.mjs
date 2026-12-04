@@ -7,8 +7,9 @@ export function selectedBehavior(input) {
 }
 
 export function replyOutput(behavior, finalText = 'Love this direction.') {
-  const checks = () => Array.from({ length: 16 }, (_, index) => ({ rule: index + 1, status: 'PASS', detail: '' }));
   return { decision: 'POST', finalText, evidenceUsed: [], behavior: selectedBehavior(behavior),
-    replyReview: { candidates: [{ id: 'A', text: finalText, checks: checks() },
-      { id: 'B', text: 'Nice, thanks for sharing.', checks: checks() }], selection: 'A', reason: 'Fits the supplied context.' } };
+    replyReview: { candidates: [{ id: 'A', text: finalText }, { id: 'B', text: 'Nice release!' }],
+      selection: 'A',
+      checks: { fitsMoment: true, groundedFacts: true, notParrotingSource: true, naturalClarity: true },
+      reason: 'Fits the supplied context.' } };
 }

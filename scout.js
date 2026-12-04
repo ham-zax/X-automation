@@ -5,12 +5,19 @@
 
 import { activityWindow, observedBreakout } from './growth_activity_policy.js';
 import { classifyContentStyle } from './growth_performance_learning.js';
+import { calculateSaturationPressure } from './health.js';
 import { extractViralStyleFeatures } from './viral_style.js';
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 const MENTIONS_URL = 'https://x.com/notifications/mentions';
 const MAIN_FEED_PIPELINES = new Set(['original', 'quote', 'repost', 'thread']);
+// Continuity is a soft ordering signal: an author who already answers is easier
+// to continue with, but no stage grants or denies authority to reply.
+const CONTINUITY_STAGES = new Set(['responsive', 'recurring', 'connected', 'mutual']);
+// One-way concentration only reorders cards once it is meaningful; below this a
+// prior reply to the same author is ordinary conversation, not crowding.
+const SATURATION_PENALTY_FLOOR = 50;
 
 // Discovery has bounded page sizes, not publishing quotas or eligibility score cutoffs.
 // Relevance, momentum and freshness inform priority; none grants or denies authority.
@@ -92,6 +99,25 @@ export function buildScoutCards(input = {}) {
   const attempts = input.attempts || [];
   const candidates = input.candidates || [];
   const inspirationCandidates = input.inspirationCandidates || [];
+  // Ongoing conversations and per-author relationship state arrive as plain data
+  // from readScoutInput; this function never reads the store or the clock itself.
+  const activeConversations = Array.isArray(input.activeConversations) ? input.activeConversations : [];
+  const authorContext = input.authorContext && typeof input.authorContext === 'object' ? input.authorContext : {};
+  // Per-author reply history inside the reporting window. Descriptive context for
+  // the card; it never disqualifies a distinct source on its own.
+  const replyAttemptsByAuthor = new Map();
+  for (const attempt of attempts) {
+    if (attempt.pipeline !== 'reply') continue;
+    const createdAt = Number(attempt.createdAt);
+    if (!Number.isFinite(createdAt) || createdAt < now - DAY_MS) continue;
+    const { author: targetAuthor } = parseStatusUrl(attempt.targetUrl || attempt.candidateKey);
+    const handle = String(targetAuthor || '').toLowerCase();
+    if (!handle) continue;
+    const entry = replyAttemptsByAuthor.get(handle) || { count: 0, latestAt: null };
+    entry.count += 1;
+    entry.latestAt = entry.latestAt == null ? createdAt : Math.max(entry.latestAt, createdAt);
+    replyAttemptsByAuthor.set(handle, entry);
+  }
   // Reporting windows are descriptive, not targets, caps, or spacing constraints.
   const repliesLast24h = attempts.filter((a) => a.pipeline === 'reply' && a.createdAt >= now - DAY_MS).length;
   const originalsLast24h = attempts.filter((a) => a.pipeline === 'original' && a.createdAt >= now - DAY_MS).length;
@@ -154,8 +180,26 @@ export function buildScoutCards(input = {}) {
     }[contentStyle];
     const topicWeight = policy?.editorial?.interests?.[interestKey] ?? 50;
     const observedReplies = observed.replies != null ? Number(observed.replies) : null;
-    const score = opportunityScore({ nicheScore, viewsPerHour, engagementsPerHour, ageHours: ageHours ?? 72, observedReplies })
+    const baseScore = opportunityScore({ nicheScore, viewsPerHour, engagementsPerHour, ageHours: ageHours ?? 72, observedReplies })
       + (topicWeight - 50) / 25;
+    const authorKey = author.toLowerCase();
+    const info = authorContext[authorKey] || null;
+    const attemptInfo = replyAttemptsByAuthor.get(authorKey) || null;
+    const repliesLast24hToAuthor = attemptInfo ? attemptInfo.count : 0;
+    const lastAttemptAtToAuthor = attemptInfo ? attemptInfo.latestAt : null;
+    const relationshipStage = info?.relationshipStage || 'untracked';
+    const rawSaturation = info?.saturationPressure;
+    const saturationPressure = rawSaturation == null || !Number.isFinite(Number(rawSaturation))
+      ? null : Number(rawSaturation);
+    // Soft ordering only. Continuity with an author who already answers is a
+    // modest tie-breaker; measured one-way saturation lowers priority without
+    // ever removing the card, so a purposeful reply stays available.
+    let score = baseScore;
+    if (CONTINUITY_STAGES.has(relationshipStage)) score += 0.6;
+    if (saturationPressure != null && saturationPressure >= SATURATION_PENALTY_FLOOR) {
+      score -= Math.min(1.8, (saturationPressure - 45) / 30);
+    }
+    score = round3(score);
     replyCards.push({
       tier: 'T1',
       action: eligibleActions.includes('reply') ? 'reply' : 'quote',
@@ -184,6 +228,14 @@ export function buildScoutCards(input = {}) {
         bookmarksPerThousandViews,
       },
       score,
+      relationshipContext: {
+        relationshipStage,
+        saturationPressure,
+        saturationBand: info?.saturationBand ?? null,
+        repliesLast24hToAuthor,
+        lastInteractionAt: latestAt([info?.lastOurInteractionAt, lastAttemptAtToAuthor]
+          .filter((value) => Number.isFinite(Number(value)) && Number(value) > 0)),
+      },
       reason: `Priority ${score}: relevance ${nicheScore}/100, measured momentum ${Math.round(viewsPerHour)} views/h and ${Math.round(engagementsPerHour)} engagements/h, age ${ageHours == null ? 'unknown' : `${Math.round(ageHours)}h`}. ${bookmarksPerThousandViews == null ? 'Bookmark rate unavailable.' : `Observed ${bookmarksPerThousandViews} bookmarks per 1,000 views.`} Source shape: ${sourceShape.hookLabels.join(', ')} / ${sourceShape.styleLabels.join(', ')} (heuristic, not proof).`,
     });
   }
@@ -209,6 +261,10 @@ export function buildScoutCards(input = {}) {
     text: null,
     metrics: null,
     score: null,
+    // Ongoing conversations are context for the mentions read, not a queue.
+    // During rest hours the count stays visible while the list is withheld.
+    activeConversationCount: activeConversations.length,
+    activeConversations: window.rest ? [] : activeConversations.slice(0, 5),
     reason: window.rest
       ? `Rest hours (${window.localTime} ${window.timeZone}): read mentions for critical breakthroughs only; do not make routine replies.`
       : `Read mentions with x-read {"kind":"mentions"} (open ${MENTIONS_URL} when it reports ok:false) and reply to worthwhile new replies to our posts.`,
@@ -310,6 +366,51 @@ export function readScoutInput(store, { now = Date.now() } = {}) {
     targetUrl: a.targetUrl,
   }));
 
+  // Ongoing conversations: engagement items past the first reply are live threads,
+  // so they are context for the mentions read rather than new queue work.
+  const activeConversations = typeof store.listEngagementItems === 'function'
+    ? store.listEngagementItems({ includeExpired: false, limit: 20 })
+      .filter((item) => item?.engagementKind && item.engagementKind !== 'initial_reply')
+      .map((item) => {
+        const sourceCandidate = !item.source && typeof store.getCandidate === 'function'
+          ? store.getCandidate(item.candidateKey)
+          : null;
+        return {
+          candidateKey: item.candidateKey,
+          targetUsername: item.targetUsername || null,
+          targetTweetId: item.targetTweetId || null,
+          engagementKind: item.engagementKind,
+          priority: item.priority ?? null,
+          sourceUrl: item.source?.url || sourceCandidate?.url || item.candidateKey || null,
+          sourceText: String(item.source?.text ?? sourceCandidate?.text ?? '').slice(0, SCOUT_DEFAULTS.textLimit),
+        };
+      })
+    : [];
+
+  // Relationship stage and measured one-way saturation per distinct source author.
+  // An untracked author is an ordinary discovery state, not a negative signal.
+  const ownKey = ownHandle.toLowerCase();
+  const authorKeys = [...new Set(candidates
+    .map((candidate) => parseStatusUrl(candidate.url || candidate.key).author.toLowerCase())
+    .filter((author) => author && author !== ownKey))];
+  const authorContext = {};
+  for (const author of authorKeys) {
+    const profile = typeof store.getRelationshipProfile === 'function' ? store.getRelationshipProfile(author) : null;
+    const events = typeof store.listRelationshipEvents === 'function'
+      ? store.listRelationshipEvents(author, { limit: 200 }) : [];
+    const sat = (profile || events.length)
+      ? calculateSaturationPressure({ ...(profile || {}), username: author }, events, { now })
+      : null;
+    authorContext[author] = {
+      relationshipStage: profile?.relationshipStage || 'untracked',
+      saturationPressure: sat ? sat.pressure : null,
+      saturationBand: sat ? sat.band : null,
+      lastTargetResponseAt: profile?.lastTargetResponseAt ?? sat?.details?.inputs?.lastTargetResponseAt ?? null,
+      lastOurInteractionAt: profile?.lastOurInteractionAt ?? sat?.details?.inputs?.lastOurInteractionAt ?? null,
+    };
+  }
+
   return { now, ownHandle, candidates, inspirationCandidates, attempts,
+    activeConversations, authorContext,
     productPolicy, audience, analysis, lastForYouObservationAt };
 }

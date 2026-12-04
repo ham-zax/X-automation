@@ -132,7 +132,6 @@ test('writer execution projection keeps provenance and drops the envelope', () =
 });
 
 function replyPrepared() {
-  const checks = () => Array.from({ length: 16 }, (_, index) => ({ rule: index + 1, status: 'PASS', detail: '' }));
   return {
     status: 'generated',
     text: 'Love this direction.',
@@ -144,9 +143,10 @@ function replyPrepared() {
     targetUrl: 'https://x.com/builder/status/1234567890',
     candidateKey: 'https://x.com/builder/status/1234567890',
     topicBrief: { collectionId: 'c1', briefId: 'b1', paragraphIds: ['p1'] },
-    replyReview: { candidates: [{ id: 'A', text: 'Love this direction.', checks: checks() },
-      { id: 'B', text: 'Nice, thanks for sharing.', checks: checks() }],
-    selection: 'A', reason: 'Fits the supplied context.' },
+    replyReview: { candidates: [{ id: 'A', text: 'Love this direction.' }, { id: 'B', text: 'Nice release!' }],
+      selection: 'A',
+      checks: { fitsMoment: true, groundedFacts: true, notParrotingSource: true, naturalClarity: true },
+      reason: 'Fits the supplied context.' },
     operator: { runtime: 'pi', model: 'gpt-6-sol', reasoning: 'high', source: 'launcher_environment_report' },
     publicationAuthority: false,
   };
