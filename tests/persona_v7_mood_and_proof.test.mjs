@@ -199,6 +199,14 @@ test('Reply output accepts optional Proof Vault IDs and carries them into the sa
   for (const proofVaultIds of [[], [''], [' '], [123], 'stack']) {
     assert.equal(validateStructuredOutput({ ...base, proofVaultIds }, schema).valid, false);
   }
+  const emptyVaultSchema = replyOutputSchema({
+    persona: { proofVault: { verifiedStack: [], verifiedPublicWork: [], verifiedLessons: [] } },
+  });
+  assert.equal(Object.hasOwn(emptyVaultSchema.properties, 'proofVaultIds'), false);
+  assert.equal(validateStructuredOutput({ ...base, proofVaultIds: ['none'] }, emptyVaultSchema).valid, false);
+  const populatedVaultSchema = replyOutputSchema({ persona: { proofVault: vault } });
+  assert.equal(Object.hasOwn(populatedVaultSchema.properties, 'proofVaultIds'), true);
+  assert.equal(validateStructuredOutput(output, populatedVaultSchema).valid, true);
   assert.deepEqual(normalizeReplyOutput(output, 'reply').proofVaultIds, [stack.id]);
   const applied = applyWriterOutput(draft(''), output);
   assert.deepEqual(applied.editor.proofVaultIds, [stack.id]);

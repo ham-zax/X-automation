@@ -5,6 +5,12 @@ import { computeCadenceEntropy } from './dynamic_expression.js';
 export const REPLY_CONTRACT_FILE = 'docs/REPLY_GENERATION_PROMPT_V2.md';
 export const REPLY_CONTRACT = readFileSync(new URL(`./${REPLY_CONTRACT_FILE}`, import.meta.url), 'utf8').trim();
 
+function hasProofVaultEntries(vault) {
+  if (vault === undefined) return true;
+  return ['verifiedStack', 'verifiedPublicWork', 'verifiedLessons']
+    .some(bucket => Array.isArray(vault?.[bucket]) && vault[bucket].length > 0);
+}
+
 export function replyOutputSchema(packet = {}) {
   return {
     type: 'object', additionalProperties: false,
@@ -33,7 +39,12 @@ export function replyOutputSchema(packet = {}) {
         },
       },
       evidenceUsed: { type: 'array', items: { type: 'string' } },
-      proofVaultIds: PROOF_VAULT_IDS_SCHEMA,
+      ...(hasProofVaultEntries(packet.persona?.proofVault) ? {
+        proofVaultIds: {
+          ...PROOF_VAULT_IDS_SCHEMA,
+          description: 'Optional. Omit this field completely unless finalText quotes an exact owner-attested fact sentence from persona.proofVault. Never use placeholder values like "none".',
+        },
+      } : {}),
       ...(packet.topicBrief ? { briefParagraphIds: { type: 'array', items: { type: 'string' } } } : {}),
     },
   };

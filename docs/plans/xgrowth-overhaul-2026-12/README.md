@@ -60,11 +60,11 @@ Phase 4 (WP4): Controlled ARM Soak, 24h Deboost Check & Weekly Scorecard
 | Phase / WP | Owner | Depends On | Status | Verification Gate |
 | --- | --- | --- | --- | --- |
 | **Baseline (`07b5387`)** | Main | — | Done | 488/488 tests passing |
-| **Phase 0 (`WP0`)** | Subagent (`8f4805e61d32`) | Baseline | Done | `776b81c`, 510/510 tests verified. ARM host operations pending. |
-| **Phase 1 (`WP1`)** | Subagent (`6ef2b4ed596d`) | `WP0` | Done | `776b81c`, 510/510 tests verified. ARM host operations pending. |
-| **Phase 2 (`WP2`)** | Subagent | `WP1` | Done | `1953b64`, 521/521 tests verified. |
-| **Phase 3 (`WP3`)** | Subagent | `WP1` | Done | `b9e7e6a`, 533/533 tests verified. Proof Vault scaffolding is ready. Owner entries are pending. |
-| **Phase 4 (`WP4`)** | Orchestrator + Owner | `WP2` + `WP3` | In Progress | Read-only scorecard CLI tested. ARM host operations, Proof Vault sign-off, the 3-block canary, and the 24h deboost check are pending. |
+| **Phase 0 (`WP0`)** | Subagent (`8f4805e61d32`) | Baseline | Done | `776b81c`, 510/510 verified; ARM CDP `9222` (`@ham_zax`), saved `growth-policy` (`01:00–08:30` IST, `15/2/2` caps), systemd unit sync, and live `reply-generate` smoke (`9.2s`) verified. |
+| **Phase 1 (`WP1`)** | Subagent (`6ef2b4ed596d`) | `WP0` | Done | `776b81c`, 510/510 verified; regime-clean `growth-analysis-refresh` (`verifiedStyleGroups: 3`) and `deboost_suspected` breaker verified. |
+| **Phase 2 (`WP2`)** | Subagent (`212ee2487ee5`) | `WP1` | Done | `1953b64`, 521/521 verified; `x-signal-watchlist` seeded with 48 Tier A/B peers (`revision: 2`). |
+| **Phase 3 (`WP3`)** | Subagent (`1953fad2d774`) | `WP1` | Done | `b9e7e6a`, 533/533 verified + `proofVaultIds` schema hardening (539/539); Proof Vault scaffolding ready, awaiting owner entries & technical stances. |
+| **Phase 4 (`WP4`)** | Orchestrator + Subagent (`24ffc0189fe3`) + Owner | `WP2` + `WP3` | Ready for Owner Sign-off & Canary | `a5ced89` read-only `growth-scorecard` verified live on ARM (539/539); awaiting owner Proof Vault/stances sign-off, X bio/pin refresh, 3-block live canary + 24h deboost check, and timer enablement. |
 
 ## Subagent Orchestration Rules
 
