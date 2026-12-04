@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
+import { isIP } from 'node:net';
 import { normalizeReplyOutput } from './reply_contract.js';
 import { evaluateTechDiscoveryEvidence } from './discovery_verification.js';
+import { isPublicResearchAddress } from './research.js';
+import { DomainValidationError } from './errors.js';
 import {
   behaviorDecisionRequiresFactualEvidence,
   behaviorDecisionSupportsSocialOnly,
@@ -8,6 +11,7 @@ import {
   normalizeBehaviorDecision,
   socialPurposeContextAvailable,
   validateBehaviorDecision,
+  validProofVaultIds,
   writerSelectedBehavior,
   draftSelectedBehavior,
 } from './behavior.js';
@@ -294,7 +298,7 @@ export function buildWriterPacket({
       routingReason: queueItem?.routingReason ?? '',
     },
     relationship: relationship ?? queueItem?.relationship ?? null,
-    ownerEvidence: ownerEvidenceValid(draft, pipeline)
+    ownerEvidence: legacyOwnerEvidenceValid(draft, pipeline)
       ? {
           factsConfirmed: draft.editor.ownerEvidence.factsConfirmed === true,
           experienceConfirmed: draft.editor.ownerEvidence.experienceConfirmed === true,
@@ -374,6 +378,7 @@ export function applyWriterOutput(draft, writerOutput = {}, { generationProvenan
     threadParts: asStringArray(writerOutput?.threadParts),
     semanticAnchors: asStringArray(writerOutput?.semanticAnchors).filter(Boolean),
     evidenceUsed,
+    ...(Object.hasOwn(writerOutput, 'proofVaultIds') ? { proofVaultIds: writerOutput.proofVaultIds } : {}),
     ...(pipeline === 'reply' ? { replyReview: writerOutput.replyReview } : {}),
     writerBehaviorSelected: decision === 'POST',
     ...(writerPacket ? { writerContext: { evidence: writerPacket.evidence || [], conversationContext: writerPacket.conversationContext || null } } : {}),
@@ -420,7 +425,7 @@ export function applyWriterOutput(draft, writerOutput = {}, { generationProvenan
   // Attestation survives only when the generated public text is unchanged.
   if (draft?.editor?.ownerEvidence) {
     next.editor.ownerEvidence = draft.editor.ownerEvidence;
-    if (!ownerEvidenceValid(next, pipeline)) delete next.editor.ownerEvidence;
+    if (!legacyOwnerEvidenceValid(next, pipeline)) delete next.editor.ownerEvidence;
   }
   if (writerOutput.contentReview) {
     next.editor.contentReview = bindContentReview(writerOutput.contentReview, draftReviewContext(next, writerPacket.candidate, {
@@ -450,7 +455,7 @@ function normalizeOwnerClaimGrammar(text) {
 
 function explicitOwnerExperienceClaim(text) {
   const value = normalizeOwnerClaimGrammar(text);
-  const actions = '(?:built|build|building|tested|test|testing|used|use|using|tried|trying|ran|run|running|measured|measure|measuring|deployed|deploy|deploying|migrated|migrating|spent|spending|bought|buying|paid|paying|debugged|debugging|shipped|ship|shipping|implemented|implementing|switched|switching|adopted|adopting|benchmarked|benchmarking|launched|launching|installed|installing|rewrote|rewriting|hit|saw|seen|found|learned|worked)';
+  const actions = '(?:built|build|building|tested|test|testing|used|use|using|tried|trying|ran|run|running|measured|measure|measuring|deployed|deploy|deploying|migrated|migrating|spent|spending|bought|buying|paid|paying|debugged|debugging|shipped|ship|shipping|implemented|implementing|switched|switching|adopted|adopting|benchmarked|benchmarking|launched|launching|installed|installing|rewrote|rewriting|hit|saw|seen|found|learned|worked|founded|graduated|(?:work|live) (?:at|in|for)|(?:born|employed|based) (?:at|in)|(?:an? )?(?:founder|co-founder|engineer|developer) (?:at|of|for))';
   const firstPerson = new RegExp(`\\b(?:i|we)\\s+(?:(?:have|had|am|are|was|were|just|already|recently|finally|actually)\\s+)*(?:been\\s+)?${actions}\\b`, 'i');
   const omittedSubject = /(?:^|[.!?\n]\s*)(?:just\s+|finally\s+)?(?:shipped|built|tested|measured|deployed|migrated|switched|benchmarked|launched|installed|rewrote)\b(?!-)/i;
   return firstPerson.test(value) || omittedSubject.test(value)
@@ -466,7 +471,7 @@ function draftEvidenceText(draft, pipeline) {
   return pipeline === 'thread' ? units.join('\n\n') : (units[0] || '');
 }
 
-function ownerEvidenceValid(draft, pipeline) {
+function legacyOwnerEvidenceValid(draft, pipeline) {
   const evidence = draft?.editor?.ownerEvidence;
   if (!evidence || evidence.attestedBy !== 'human_web' || evidence.experienceConfirmed !== true) return false;
   if (!String(evidence.claimSummary || '').trim() || !Number.isFinite(Number(evidence.attestedAt))) return false;
@@ -474,13 +479,67 @@ function ownerEvidenceValid(draft, pipeline) {
   return String(evidence.textHash || '') === expectedHash;
 }
 
+function validPublicWorkUrl(value) {
+  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return false;
+  const url = URL.parse(value);
+  if (!url || url.username || url.password) return false;
+  const host = url.hostname.replace(/^\[|\]$|\.$/g, '');
+  if (isIP(host)) return isPublicResearchAddress(host);
+  return host.includes('.') && host !== 'metadata.google' && !/\.(?:localhost|local|internal|test|invalid)$/.test(host);
+}
+
+function proofSentences(text) {
+  return text.split(/(?<=[.!?])\s+|\n+/).map(sentence => sentence.trim()).filter(Boolean);
+}
+
+function draftProofGrounding(draft, pipeline, personaProofVault) {
+  const source = Object.hasOwn(draft?.editor || {}, 'proofVaultIds') ? draft.editor : draft;
+  if (!Object.hasOwn(source || {}, 'proofVaultIds')) return undefined;
+  const ids = source.proofVaultIds;
+  if (!validProofVaultIds(ids)) return null;
+  const vault = personaProofVault === undefined ? getActivePersonaModel().technicalProvenanceSandbox?.proofVault : personaProofVault;
+  const facts = new Map();
+  for (const bucket of ['verifiedStack', 'verifiedPublicWork', 'verifiedLessons']) {
+    if (!Array.isArray(vault?.[bucket])) continue;
+    for (const entry of vault[bucket]) {
+      if (!ids.includes(entry?.id)) continue;
+      if (facts.has(entry.id) || typeof entry.fact !== 'string' || !entry.fact.trim()
+        || entry.private === true || entry.unlisted === true
+        || (bucket === 'verifiedPublicWork' && (!validPublicWorkUrl(entry.url)
+          || (entry.visibility != null && entry.visibility !== 'public')))) return null;
+      facts.set(entry.id, entry.fact.trim());
+    }
+  }
+  const sentences = proofSentences(draftEvidenceText(draft, pipeline));
+  // Match complete sentences so an attested phrase cannot warrant added claims.
+  if (ids.some(id => !sentences.includes(facts.get(id)))) return null;
+  const attested = new Set(facts.values());
+  return sentences.filter(sentence => !attested.has(sentence)).join('\n');
+}
+
+function ownerProvenance(draft, pipeline, personaProofVault) {
+  const remaining = draftProofGrounding(draft, pipeline, personaProofVault);
+  const legacy = legacyOwnerEvidenceValid(draft, pipeline);
+  const ungrounded = remaining === null
+    || (!legacy && explicitOwnerExperienceClaim(remaining ?? draftEvidenceText(draft, pipeline)));
+  return { legacy, remaining, ungrounded, grounded: !ungrounded && (legacy || remaining !== undefined) };
+}
+
+export function assertDraftOwnerGrounding(draft, pipeline) {
+  if (ownerProvenance(draft, pipeline).ungrounded) {
+    throw new DomainValidationError(OWNER_GROUNDING_MESSAGE, { code: 'OWNER_EXPERIENCE_UNGROUNDED' });
+  }
+}
+
+const OWNER_GROUNDING_MESSAGE = 'First-person factual claims require exact human attestation or matching Proof Vault facts. Supplied Proof Vault IDs must all match the draft.';
+
 export function draftReviewContext(draft, candidate, context = {}) {
   const pipeline = context.pipeline || draft?.editor?.pipeline || 'original';
   return { units: contentUnits(draft, pipeline), pipeline,
     behavior: draftSelectedBehavior(draft, context.behavior, pipeline),
     personaVersion: context.personaVersion || getActivePersonaModel().version,
     ownerDirection: { text: draft?.editor?.operatorContext || '', source: draft?.editor?.operatorContextSource || '' },
-    candidate, evidence: context.evidence || [], ownerEvidence: ownerEvidenceValid(draft, pipeline) };
+    candidate, evidence: context.evidence || [], ownerEvidence: ownerProvenance(draft, pipeline, context.personaProofVault).grounded };
 }
 
 function socialInteractionContext(behavior, { relationship, conversationRelevanceCandidate } = {}) {
@@ -494,7 +553,7 @@ function socialInteractionContext(behavior, { relationship, conversationRelevanc
   };
 }
 
-function behaviorContextSupported(behavior, { pipeline, candidate, relationship, conversationRelevanceCandidate, draft } = {}) {
+function behaviorContextSupported(behavior, { pipeline, candidate, relationship, conversationRelevanceCandidate, draft, ownerEvidenceGrounded } = {}) {
   if (!behavior || behavior.decision !== 'ACT' || !behavior.reasonToExist) return false;
   if (!behaviorDecisionSupportsSocialOnly(behavior)) return true;
 
@@ -513,7 +572,7 @@ function behaviorContextSupported(behavior, { pipeline, candidate, relationship,
 
   return ['humor', 'taste', 'social_presence'].includes(behavior.primaryPurpose)
     || (['celebration', 'support', 'relationship'].includes(behavior.primaryPurpose)
-      && ownerEvidenceValid(draft, pipeline));
+      && ownerEvidenceGrounded);
 }
 
 function socialActRealized(behavior, { pipeline, draft } = {}) {
@@ -650,6 +709,7 @@ export function evaluateDraftGates(draft, candidate, {
   threadLengthApproved = false,
   evidence = [],
   requireContentReview = false,
+  personaProofVault,
 } = {}) {
   const pipeline = ensurePipeline(requestedPipeline || draft?.editor?.pipeline || 'original');
   const units = contentUnits(draft, pipeline);
@@ -657,6 +717,7 @@ export function evaluateDraftGates(draft, candidate, {
   const combinedText = pipeline === 'thread' ? units.join('\n\n') : primaryText;
   const behavior = draftSelectedBehavior(draft, requestedBehavior, pipeline);
   const behaviorValidation = validateBehaviorDecision(behavior, { pipeline, requireAct: true });
+  const owner = ownerProvenance(draft, pipeline, personaProofVault);
   const failures = [];
   const warnings = [];
   const checks = {
@@ -682,7 +743,7 @@ export function evaluateDraftGates(draft, candidate, {
     checks.purposeIntegrity = false;
     checks.behaviorAlignment = false;
     addIssue(failures, 'BEHAVIOR_DECISION_INVALID', `Draft requires a valid ACT behavior decision: ${behaviorValidation.errors.join(' ')}`);
-  } else if (!behaviorContextSupported(behavior, { pipeline, candidate, relationship, conversationRelevanceCandidate, draft })) {
+  } else if (!behaviorContextSupported(behavior, { pipeline, candidate, relationship, conversationRelevanceCandidate, draft, ownerEvidenceGrounded: owner.grounded })) {
     checks.purposeIntegrity = false;
     addIssue(failures, 'PURPOSE_CONTEXT_WEAK', 'The selected purpose is not supported by the current source, relationship, owner provenance, or conversation context.');
   } else if (!socialActRealized(behavior, { pipeline, candidate, relationship, conversationRelevanceCandidate, draft })) {
@@ -690,27 +751,27 @@ export function evaluateDraftGates(draft, candidate, {
     addIssue(failures, 'SOCIAL_ACT_NOT_REALIZED', 'The source makes this social purpose available, but the draft does not actually perform the selected support, celebration, humor, de-escalation, relationship, or social-presence act.');
   }
 
-  const ownerEvidenceGrounded = ownerEvidenceValid(draft, pipeline);
-  if (explicitOwnerExperienceClaim(combinedText) && !ownerEvidenceGrounded) {
+  const unattestedText = owner.remaining ?? combinedText;
+  if (owner.ungrounded) {
     checks.factualProvenance = false;
-    addIssue(failures, 'OWNER_EXPERIENCE_UNGROUNDED', 'The draft makes an explicit first-person factual/experience claim without a human attestation bound to this exact text.');
+    addIssue(failures, 'OWNER_EXPERIENCE_UNGROUNDED', OWNER_GROUNDING_MESSAGE);
   }
-  if (impliedOwnerExperienceSignal(combinedText) && !ownerEvidenceGrounded) {
+  if (impliedOwnerExperienceSignal(unattestedText) && !owner.legacy) {
     addIssue(warnings, 'IMPLIED_OWNER_EXPERIENCE_REVIEW', 'Review whether this wording implies unverified owner experience. Autonomous approval additionally requires an exact content review.');
   }
 
   const suppliedEvidence = evidence.filter(item => (draft?.editor?.evidenceUsed || []).map(String).includes(String(item.id)));
   const sourceQuantities = contentSources(candidate, suppliedEvidence).flatMap(source => source.excerpts.flatMap(factualQuantities));
-  const unsupported = combinedText.split(/[.!?](?:\s+|$)|\n+/).flatMap(sentence => {
+  const unsupported = unattestedText.split(/[.!?](?:\s+|$)|\n+/).flatMap(sentence => {
     const illustrative = /^\s*(?:if|suppose|hypothetical|for example|e\.g\.|use|set|limit|stop|retry|wait)\b/i.test(sentence)
       && !/\b(?:measured|achieved|delivers|benchmark results|our results|my results)\b/i.test(sentence);
     return illustrative ? [] : factualQuantities(sentence).filter(quantity => !sourceQuantities.includes(quantity));
   });
-  if (!ownerEvidenceGrounded && unsupported.length) {
+  if (!owner.legacy && unsupported.length) {
     checks.factualProvenance = false;
     addIssue(failures, 'FACTUAL_QUANTITY_UNSUPPORTED', `Quantitative claims lack supplied evidence: ${[...new Set(unsupported)].join(', ')}.`);
   }
-  const review = currentContentReview(draft?.editor?.contentReview, draftReviewContext(draft, candidate, { pipeline, behavior, evidence }));
+  const review = currentContentReview(draft?.editor?.contentReview, draftReviewContext(draft, candidate, { pipeline, behavior, evidence, personaProofVault }));
   if (review.current && review.factualPassed === false) {
     checks.factualProvenance = false;
     addIssue(failures, 'CONTENT_FACTUAL_REVIEW_FAILED', review.issues.join(' '));
@@ -787,6 +848,7 @@ export function evaluateDraftGates(draft, candidate, {
     relationship,
     conversationRelevanceCandidate,
     draft,
+    ownerEvidenceGrounded: owner.grounded,
   });
   if (pipeline === 'quote' && genericQuote(primaryText)) {
     if (!socialOnly || !socialContextOkay) {
@@ -961,6 +1023,7 @@ export function reviewGrowthPackaging(draft, candidate, context = {}) {
       relationship: context.relationship,
       conversationRelevanceCandidate: context.conversationRelevanceCandidate,
       draft,
+      ownerEvidenceGrounded: ownerProvenance(draft, pipeline, context.personaProofVault).grounded,
     })
     && socialActRealized(behavior, {
       pipeline,

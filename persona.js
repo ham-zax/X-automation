@@ -68,6 +68,7 @@ export function getPersonaModelSummary(options = {}) {
     identity: model.identity || {},
     dailyTone: getDailyPersonaTone(),
     dailyToneRubric: DAILY_TONE_RUBRIC,
+    ...(model.technicalProvenanceSandbox?.proofVault ? { proofVault: model.technicalProvenanceSandbox.proofVault } : {}),
     operatorDecisions: model.operatorDecisions || {},
     candidateBeliefs: Array.isArray(model.candidateBeliefs) ? model.candidateBeliefs : [],
     accountEvidencePatterns: Array.isArray(model.accountEvidencePatterns) ? model.accountEvidencePatterns : [],
@@ -79,12 +80,14 @@ export function getPersonaModelSummary(options = {}) {
 
 export function getPersonaSlice(consumer, options = {}) {
   const model = getActivePersonaModel(options);
+  const proofVault = model.technicalProvenanceSandbox?.proofVault;
   if (consumer === 'orchestrator') {
     return {
       version: String(model.version),
       status: String(model.status || ''),
       identity: model.identity || {},
       dailyTone: getDailyPersonaTone(),
+      ...(proofVault ? { proofVault } : {}),
       currentStances: getCurrentPersonaStances({ limit: 50 }).map((stance) => ({
         subject: stance.subject,
         position: stance.position,
@@ -136,6 +139,7 @@ export function getPersonaSlice(consumer, options = {}) {
     return {
       ...shared,
       dailyTone: getDailyPersonaTone(),
+      ...(proofVault ? { proofVault } : {}),
       affectPolicy: model.affectPolicy || {},
       relationshipPolicy: model.relationshipPolicy || {},
       behaviorExamples: model.behaviorExamples || {},

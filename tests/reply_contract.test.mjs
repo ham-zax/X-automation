@@ -5,6 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { closeSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 
 const repo = process.cwd();
 const scratch = await mkdtemp(path.join(tmpdir(), 'reply-contract-'));
@@ -16,6 +17,23 @@ const content = await import('../content_review.js');
 const store = await import('../store.js');
 const { validateStructuredOutput } = await import('../ai_runtime.js');
 after(async () => { process.chdir(repo); await rm(scratch, { recursive: true, force: true }); });
+
+function bridge(command, payload) {
+  const inputPath = path.join(scratch, 'bridge-input.json');
+  const outputPath = path.join(scratch, 'bridge-output.json');
+  writeFileSync(inputPath, JSON.stringify(payload));
+  const input = openSync(inputPath, 'r');
+  const output = openSync(outputPath, 'w');
+  try {
+    execFileSync(process.execPath, [path.join(repo, 'agent_bridge.js'), command], {
+      cwd: scratch, stdio: [input, output, 'inherit'],
+    });
+  } finally {
+    closeSync(input);
+    closeSync(output);
+  }
+  return JSON.parse(readFileSync(outputPath, 'utf8'));
+}
 
 const candidate = { key: 'https://x.com/builder/status/929292', url: 'https://x.com/builder/status/929292',
   source: 'owner', title: '@builder', text: 'An agent can create a canvas through a plugin. The app supports git and has 20 users.' };
@@ -198,7 +216,6 @@ test('Real bridge returns the Reply contract and accepts its lean output', () =>
   store.upsertCandidates([{ ...candidate, timestamp: Date.now(), metrics: {} }]);
   store.ensureQueueItem(candidate.key, { lane: 'main', pipeline: 'reply', status: 'drafting', behavior });
   const draft = store.saveDraft({ ...drafting.createDraftScaffold(candidate, { pipeline: 'reply' }), editor: { pipeline: 'reply', behavior, evidenceUsed: [] } });
-  const bridge = (command, payload) => JSON.parse(execFileSync(process.execPath, [path.join(repo, 'agent_bridge.js'), command], { cwd: scratch, input: JSON.stringify(payload), encoding: 'utf8' }));
   const prepared = bridge('writer-packet', { key: candidate.key });
   assert.equal(prepared.packet.promptDocument, 'docs/REPLY_GENERATION_PROMPT_V2.md');
   assert.equal(prepared.contract, contracts.REPLY_CONTRACT);
@@ -213,7 +230,6 @@ test('Real bridge returns the Reply contract and accepts its lean output', () =>
 });
 
 test('persona-model orchestrator slice stays compact and carries beliefs, project boundary and the decision guide', () => {
-  const bridge = (command, payload) => JSON.parse(execFileSync(process.execPath, [path.join(repo, 'agent_bridge.js'), command], { cwd: scratch, input: JSON.stringify(payload), encoding: 'utf8' }));
   const body = bridge('persona-model', { consumer: 'orchestrator' });
   assert.equal(body.compact, true);
   assert.equal(body.model, undefined);

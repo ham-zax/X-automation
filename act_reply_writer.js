@@ -1,6 +1,6 @@
-import { buildWriterPacket, applyWriterOutput } from './drafting.js';
+import { buildWriterPacket, applyWriterOutput, assertDraftOwnerGrounding } from './drafting.js';
 import { generateWriterOutput } from './writer_runtime.js';
-import { REPLY_CONTRACT, projectReplyPacket, replyOutputSchema } from './reply_contract.js';
+import { REPLY_CONTRACT, projectReplyPacket, replyHistoryHints, replyOutputSchema } from './reply_contract.js';
 import { readRecentReplyHistory } from './dynamic_expression.js';
 import { xRead } from './x_reads.js';
 import { extractTweetIdFromUrl, validateActInput } from './act.js';
@@ -99,6 +99,7 @@ export async function generateActReply(payload, { generate = generateWriterOutpu
   const recentReplies = readRecentReplyHistory(store, 6);
   const packet = buildWriterPacket({ candidate, ...context, queueItem: { pipeline: 'reply', behavior: payload.behavior },
     draft: writerBase, topicBrief: payload.resolvedTopicBrief || null, recentReplies });
+  Object.assign(packet, replyHistoryHints(recentReplies));
   packet.suggestedBehavior = payload.behavior || null;
   if (payload.feedback) packet.executorFeedback = String(payload.feedback);
   const operator = operatorModelReport(env);
@@ -113,7 +114,10 @@ export async function generateActReply(payload, { generate = generateWriterOutpu
   if (text !== text.trim()) throw new Error('Writer public text must not contain surrounding whitespace.');
   const applied = applyWriterOutput(writerBase, output, { writerPacket: packet });
   const topicBrief = applied.editor.topicBrief || null;
-  if (output.decision === 'POST') validateActInput({ action: 'reply', text, targetTweetId, targetUrl });
+  if (output.decision === 'POST') {
+    validateActInput({ action: 'reply', text, targetTweetId, targetUrl });
+    assertDraftOwnerGrounding(applied, 'reply');
+  }
   let saved = null;
   if (output.decision === 'POST') {
     saved = runStoreTransaction(() => {

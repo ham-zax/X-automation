@@ -1,5 +1,14 @@
 export const BEHAVIOR_SCHEMA_VERSION = 1;
 
+export const PROOF_VAULT_IDS_SCHEMA = {
+  type: 'array', minItems: 1, items: { type: 'string', pattern: '\\S' },
+};
+
+export function validProofVaultIds(value) {
+  return Array.isArray(value) && value.length > 0
+    && Array.from(value).every(id => typeof id === 'string' && id.trim().length > 0);
+}
+
 export const BEHAVIOR_DECISIONS = Object.freeze([
   'ACT',
   'SILENT',

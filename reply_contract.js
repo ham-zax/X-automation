@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { WRITER_BEHAVIOR_SCHEMA } from './behavior.js';
+import { PROOF_VAULT_IDS_SCHEMA, WRITER_BEHAVIOR_SCHEMA } from './behavior.js';
+import { computeCadenceEntropy } from './dynamic_expression.js';
 
 export const REPLY_CONTRACT_FILE = 'docs/REPLY_GENERATION_PROMPT_V2.md';
 export const REPLY_CONTRACT = readFileSync(new URL(`./${REPLY_CONTRACT_FILE}`, import.meta.url), 'utf8').trim();
@@ -32,8 +33,21 @@ export function replyOutputSchema(packet = {}) {
         },
       },
       evidenceUsed: { type: 'array', items: { type: 'string' } },
+      proofVaultIds: PROOF_VAULT_IDS_SCHEMA,
       ...(packet.topicBrief ? { briefParagraphIds: { type: 'array', items: { type: 'string' } } } : {}),
     },
+  };
+}
+
+export function replyHistoryHints(recentReplies) {
+  if (!Array.isArray(recentReplies) || !recentReplies.length) return {};
+  const recent = recentReplies.slice(0, 6);
+  const matchingAffect = recent.filter(reply => ['match', 'reward'].includes(reply?.affectStrategy)).length;
+  return {
+    cadenceHint: computeCadenceEntropy(recent).cadenceConstraint,
+    ...(matchingAffect >= 5 ? {
+      affectBalanceHint: 'Recent replies mostly used match or reward. Use neutral, understate, or contrast when natural.',
+    } : {}),
   };
 }
 
@@ -77,6 +91,7 @@ export function projectReplyPacket(packet) {
       ...(stances.length ? { stances } : {}),
       ...(beliefs.length ? { beliefs } : {}),
       provenance: persona.technicalProvenanceSandbox || persona.provenance,
+      ...(persona.proofVault ? { proofVault: persona.proofVault } : {}),
       ...(persona.dailyTone ? { dailyTone: persona.dailyTone } : {}),
     },
     relationship: packet.relationship || null, ownerEvidence: packet.ownerEvidence || null,
@@ -91,6 +106,7 @@ export function projectReplyPacket(packet) {
     ...(packet.writingStrategy ? { writingStrategy: packet.writingStrategy } : {}),
     ...(packet.topicBrief ? { topicBrief: packet.topicBrief } : {}),
     ...(Array.isArray(packet.recentReplies) && packet.recentReplies.length ? { recentReplies: packet.recentReplies.slice(0, 6) } : {}),
+    ...replyHistoryHints(packet.recentReplies),
     promptDocument: 'docs/REPLY_GENERATION_PROMPT_V2.md',
   };
 }

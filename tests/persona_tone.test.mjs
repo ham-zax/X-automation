@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { closeSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -37,7 +38,7 @@ try {
     assert.equal(selected.interpretation, 'writing_preference_only');
     assert.equal(selected.source, 'agent_context');
     assert.throws(() => tone.setDailyPersonaTone({ mode: 'energized', reason: 'New preference', sourceReferences: [key] }), /already selected/);
-    assert.throws(() => tone.setDailyPersonaTone({ mode: 'warm', influence: 0.5, reason: 'Too much' }, { actor: 'human' }), /between 0 and 0.1/);
+    assert.throws(() => tone.setDailyPersonaTone({ mode: 'warm', influence: 0.5, reason: 'Too much' }, { actor: 'human' }), /between 0 and 0\.45\./);
   });
   await test('owner override survives agent replacement and expires at the local day boundary', () => {
     const now = Date.parse('2026-10-01T18:29:00Z');
@@ -63,8 +64,20 @@ try {
     assert.equal(persona.getPersonaSlice('engagement').dailyTone, undefined);
   });
   await test('another agent session reads the same persisted tone through the bridge', () => {
-    const result = execFileSync(process.execPath, [path.join(root, 'agent_bridge.js'), 'persona-tone'], { cwd: directory, encoding: 'utf8', input: '{}', env: process.env });
-    const parsed = JSON.parse(result);
+    const inputPath = path.join(directory, 'bridge-input.json');
+    const outputPath = path.join(directory, 'bridge-output.json');
+    writeFileSync(inputPath, '{}');
+    const input = openSync(inputPath, 'r');
+    const output = openSync(outputPath, 'w');
+    try {
+      execFileSync(process.execPath, [path.join(root, 'agent_bridge.js'), 'persona-tone'], {
+        cwd: directory, stdio: [input, output, 'inherit'],
+      });
+    } finally {
+      closeSync(input);
+      closeSync(output);
+    }
+    const parsed = JSON.parse(readFileSync(outputPath, 'utf8'));
     assert.equal(parsed.tone.mode, 'energized');
     assert.equal(parsed.scope, 'wording_only');
   });
