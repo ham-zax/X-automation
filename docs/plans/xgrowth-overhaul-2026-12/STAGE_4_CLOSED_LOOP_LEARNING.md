@@ -16,6 +16,7 @@
 | **H3. Zero-median statistical collapse** | `growth_performance_learning.js` gates on `medianEngagementRate > 0`, which is always `0` on a small account. | **Confirmed.** `growth_performance_analysis_v1` evaluated `388` posts across 5 verified groups (`sample >= 5`), yet every group reported `medianImpressions: 1, medianLikes: 0, medianReplies: 0, medianEngagementRate: 0` (X counts the author's own render as 1 view) → `verifiedStyleGroups: 0`. | **SURVIVOR (Root Cause #3)** |
 | **H4. Missing post-level conversion attribution** | `analytics-record` scrapes the summary Content list, which omits per-post `profile_visits` and `new_follows`. | **Confirmed.** Only `12/1,018` (`1.2%`) `account_analytics` rows have `profile_visits` and `11/1,018` (`1.1%`) have `new_follows`. Per-post conversion lives in individual Post Analytics drawers, not the overview table. | **SURVIVOR (Root Cause #4)** |
 | **H5. No real engagement signal exists in SQLite** | Zero positive responses or follower movement occurred. | **Falsified.** SQLite already holds **61 `target_reply` events**, **50 liked posts**, **22 posts with replies**, **5 mutuals**, and a Nov 12 follower count of **72** (`growth_follower_observation_v1`) up from 64 in Sept (`account_metrics`). | **RULED OUT** |
+| **H6. Burst-induced silent deboost contaminated the dataset (Simpson's Paradox)** | Slicing `post_metrics` by day reveals that `1`-view rows cluster inside a single burst-penalty window rather than evenly across all days. | **Confirmed.** `395/768` posts (`51.4%`) were fired in one 72-hour burst on **Oct 9–11** (`106 → 214 → 75`/day), collapsing `p90` to `2` views and `0` likes for ~24 days (`Oct 9–Nov 2`). On unthrottled days (`Oct 7–8`, `Nov 4`, `Nov 13`), `@ham_zax` achieved **18–60 median views**, **78–142 p90 views**, and **20.0%–38.2% author reply-back rates**. Mixing deboosted days into learning dragged every style group's median to `1` view / `0%` engagement. | **SURVIVOR (Root Cause #5 — Regime Contamination)** |
 
 ---
 
@@ -56,8 +57,16 @@ Smallest Sufficient Path: One unified metric ledger + one sparse-safe 14-day sco
    - Add a lightweight pure-Node `x-read` post-metric refresh (`ops/refresh_post_metrics.mjs`, zero LLM, zero Chrome) running every 6–12h to update `views`, `likes`, `replies`, `reposts` for the last 25 `confirmed_published` tweets older than 2h.
    - Fix `ops/analytics_collector_prompt.md` so skipping abbreviated `2.5K` rows while recording exact rows emits `"outcome": "collected"` directly, and focus the browser analytics run on **weekly** account overview + per-post drawer capture (`profile_visits`, `new_follows`) on the **top 5 recent Originals/Quotes**.
 
-### Step 2: Sparse-Safe Small-Account Metrics (`growth_performance_learning.js`)
-Replace `medianEngagementRate > 0` with four rolling 14-day, Laplace-smoothed conversion rates (`minSample >= 8`):
+### Step 2: Silent Reply-Deboost Circuit Breaker & Regime-Aware Learning (`health.js`, `growth_performance_learning.js`)
+1. **Cohort-wide silent deboost circuit breaker (`health.js`):**
+   - Preserve the existing principle that low reach on a single post or small sample never blocks sends.
+   - Add a high-confidence **cohort-wide silent deboost detector**: if `>= 15` mature (`>12h` old) published replies within a rolling 72h window exhibit **`p90 <= 3` views AND `0` likes/replies/author-responses**, emit `deboost_suspected` and automatically enforce a **72-hour reply cooldown** (main-feed Quotes/Originals remain optional, since Oct 12 evidence showed Quotes still reached `186–222` views during reply deboost).
+   - Clear `deboost_suspected` automatically after the cooldown once a small probe batch (`3–5` replies) clears `> 5` views or non-zero engagement within 24h.
+2. **Regime-aware scoring (`growth_performance_learning.js`):**
+   - Exclude or separately bucket `deboost_suspected` windows (including the historical `Oct 9–Nov 2` collapse) from 14-day voice/topic/tier rankings so platform spam-bin days never poison style or target decisions.
+
+### Step 3: Sparse-Safe Small-Account Metrics (`growth_performance_learning.js`)
+Replace `medianEngagementRate > 0` with four rolling 14-day, regime-clean, Laplace-smoothed conversion rates (`minSample >= 8`):
 
 | Metric | Data Source | Decision It Drives |
 | --- | --- | --- |
@@ -66,7 +75,7 @@ Replace `medianEngagementRate > 0` with four rolling 14-day, Laplace-smoothed co
 | **3. Reciprocity / Mutual Velocity** (new `responsive`/`recurring`/`mutual` per 14d) | `relationship_profiles` + `audience` | Tracks direct progress toward `30–50` active builder mutuals |
 | **4. Main-Feed Conversion Yield** (`profile_visits` + `new_follows` on Originals/Quotes + 14d net follower delta) | Weekly browser drawer check + `account_metrics` | Validates whether profile wall converts clicks into follows and work |
 
-### Step 3: Close the Feedback Edges (`N8 → N2 / N3 / N4`)
+### Step 4: Close the Feedback Edges (`N8 → N2 / N3 / N4`)
 Emit one compact deterministic `digest` (`<= 4` lines) inside `growth_performance_analysis_v1`:
 - **`N8 → N2` (Scout & Watchlist):** Auto-promote authors who send `target_reply` into the 14-day Tier A/B watchlist; cool down authors with `3+` unanswered replies in 14d; apply bounded (`±15%`) Scout topic/tier weighting from 14-day Reply-Back & Breakout rates.
 - **`N8 → N3/N4` (Mood & Writer):** Pass the 4-line 14-day digest into Scout `pace.learning` and Writer context (e.g., *"Concrete frontend/systems notes earned 31% reply-backs; generic praise earned 9%; 0 Originals in 7d → prioritize 1 Craft Quote or Proof Original"*).
@@ -79,7 +88,8 @@ Emit one compact deterministic `digest` (`<= 4` lines) inside `growth_performanc
 | Module | Disposition | Reason |
 | --- | --- | --- |
 | `store.js` (`post_metrics` + `publication_measurements` + `account_metrics`) | **Unify** | Single metric truth; eliminates split-brain follower counts and starved measurement windows |
-| `growth_performance_learning.js` | **Upgrade to Canonical Scorer** | Sparse-safe Reply-Back + Breakout Hit Rates + compact 14d adaptation digest |
+| `health.js` | **Add `deboost_suspected` Circuit Breaker** | Detects cohort-wide silent reply-deboosting (`>=15` mature replies in 72h at `p90<=3` & `0` eng) and triggers a 72h reply cooldown instead of burning hundreds of replies into a spam sink |
+| `growth_performance_learning.js` | **Upgrade to Canonical Scorer** | Regime-aware sparse-safe Reply-Back + Breakout Hit Rates (excluding deboost windows) + compact 14d adaptation digest |
 | `learning.js` + `experiments.js` | **Park until `>= 500` followers** | Keep tests green, stop expecting multi-period A/B rules to fire at 72 followers |
 | `dynamic_expression.js` (UCB1 bandit) | **Retire bandit; keep `computeCadenceEntropy`** | Zero measured pulls; keep anti-monotony entropy helper only |
 | `growth_analytics_runner.js` + `ops/analytics_collector_prompt.md` | **Fix prompt & narrow scope** | Emit `collected` cleanly on rounded skips; shift routine post counts to `x-read` |

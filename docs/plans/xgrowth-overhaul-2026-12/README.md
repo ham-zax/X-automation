@@ -12,10 +12,10 @@ Operate `@ham_zax` autonomously 24/7 as a real, approachable, technically sharp 
 
 | File | Contents | Primary Analytical Lens |
 | --- | --- | --- |
-| [`STAGE_1_SYSTEMS_OVERVIEW.md`](./STAGE_1_SYSTEMS_OVERVIEW.md) | Top-down directed node graph (`N1`–`N8`), stocks/flows, feedback loops (`L1`–`L4`), system archetype, dual-hat synthesis, ranked leverage points | `thinking-systems` |
+| [`STAGE_1_SYSTEMS_OVERVIEW.md`](./STAGE_1_SYSTEMS_OVERVIEW.md) | Top-down directed node graph (`N1`–`N8`), stocks/flows, feedback loops (`L1`–`L5`), Oct 9–11 silent reply-deboost time-series finding, system archetype, ranked leverage points | `thinking-systems` |
 | [`STAGE_2_SMALL_ACCOUNT_GROWTH_STRATEGY.md`](./STAGE_2_SMALL_ACCOUNT_GROWTH_STRATEGY.md) | Mega-account viral mimicry audit (`37,372` median followers), 4 structural growth leaks, 3-tier Peer Ring, format jobs, profile funnel, stage-gate milestones | `marketing-psychology` + 2026 X `Phoenix`/`Thunder` mechanics |
 | [`STAGE_3_HUMAN_PERSONA_MOOD_PROOF.md`](./STAGE_3_HUMAN_PERSONA_MOOD_PROOF.md) | Live voice monotony audit, Assumption Inversion table (survivors + dead flips), 3-Layer Human Builder Engine (Proof Vault, Technical Stances, Living Mood) | `inversion` (lateral thinking) |
-| [`STAGE_4_CLOSED_LOOP_LEARNING.md`](./STAGE_4_CLOSED_LOOP_LEARNING.md) | Scientific differential (`H1`–`H5`) on why 0 rules were learned across 768 sends, split-brain metric diagnosis, sparse-safe small-account scorecard, owner/retirement matrix | `thinking-scientific-method` + `first-principles-review` |
+| [`STAGE_4_CLOSED_LOOP_LEARNING.md`](./STAGE_4_CLOSED_LOOP_LEARNING.md) | Scientific differential (`H1`–`H6`) on why 0 rules were learned + Simpson's Paradox deboost contamination, `health.js` deboost circuit breaker, regime-aware sparse-safe scorer | `thinking-scientific-method` + `first-principles-review` |
 | [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md) | Phased engineering plan (**Phases 0–4**), exact files/functions, acceptance checks, and self-contained subagent work packages (`WP0`–`WP4`) | Senior Engineer execution spec |
 
 ## Dependency Map
@@ -24,16 +24,18 @@ Operate `@ham_zax` autonomously 24/7 as a real, approachable, technically sharp 
 Baseline Commit (07b5387 — 488/488 tests passing)
   │
   ▼
-Phase 0 (WP0): Runtime Unblock & act.js Race Fix
+Phase 0 (WP0): Runtime Unblock, Velocity/Sleep Guard & act.js Race Fix
   │  • act.js reply-context hydration polling & prefill tightening
-  │  • growth-agent.yaml healthy role provider + AGENTS.md/unit/doc sync
+  │  • growth-policy IST sleep window (01:00–08:30 Asia/Kolkata) + <1k daily caps (reply 15, quote 2, original 2)
+  │  • growth-agent.yaml healthy role provider + AGENTS.md/unit/doc sync (clarify cohort deboost vs single-post reach)
   │  • ARM Chrome/Xvfb CDP 9222 restoration (host ops)
   │
   ▼
-Phase 1 (WP1): Unified Metric Ledger & Small-Account Learning Loop
+Phase 1 (WP1): Unified Metric Ledger, Deboost Circuit Breaker & Learning Loop
   │  • store.js COALESCE ordering, Snowflake published_at backfill, durable account_metrics
+  │  • health.js silent reply-deboost circuit breaker (>=15 mature replies in 72h at p90<=3 & 0 eng -> 72h reply cooldown)
   │  • analytics_collector_prompt.md rounded-row fix + x-read lightweight post refresh
-  │  • growth_performance_learning.js sparse-safe Author Reply-Back & Breakout Hit Rates + digest
+  │  • growth_performance_learning.js sparse-safe Author Reply-Back & Breakout Hit Rates (excluding deboost windows) + digest
   │
   ├─────────────────────────────────────────────────────┐
   ▼                                                     ▼
@@ -41,13 +43,13 @@ Phase 2 (WP2): Small-Account Growth Engine        Phase 3 (WP3): Human Persona, 
   • x_reads/relationship follower-size capture      • persona/hamza-v1.json (v7) Proof Vault (owner-approved)
   • Owner-tier-aware reach curve (<1k boosts 150–25k) • 6–10 Technical Stances in persona_stances
   • x-signal-watchlist Tier A/B Peer Ring + scout   • drafting.js Proof Vault grounding (fail-closed)
-  • quote-prepare composite command + viral gate    • persona_tone.js 5-state Living Mood + cadenceHint
+  • quote-prepare composite command + viral gate    • persona_tone.js 5-state Living Mood + variable daily volume + cadenceHint
   │                                                     │
   └──────────────────────────┬──────────────────────────┘
                              ▼
-Phase 4 (WP4): Controlled ARM Soak, Weekly Scorecard & Pruning
+Phase 4 (WP4): Controlled ARM Soak, 24h Deboost Check & Weekly Scorecard
   • Owner X bio + pinned Proof of Work refresh
-  • 3-block supervised ARM canary -> enable timers
+  • 3-block supervised ARM canary -> 24h post-metric deboost check (>5 views / non-zero eng) -> enable timers
   • growth-scorecard CLI/view + 14-day watch signals
 ```
 
@@ -58,11 +60,11 @@ Phase 4 (WP4): Controlled ARM Soak, Weekly Scorecard & Pruning
 | Phase / WP | Owner | Depends On | Status | Verification Gate |
 | --- | --- | --- | --- | --- |
 | **Baseline (`07b5387`)** | Main | — | Done | 488/488 tests passing |
-| **Phase 0 (`WP0`)** | Subagent | Baseline | Ready | `node --test --test-concurrency=1 tests/*.test.mjs` + `reply-generate` smoke + CDP 9222 auth |
-| **Phase 1 (`WP1`)** | Subagent | `WP0` | Pending | `growth-analysis-refresh` non-empty digest + durable `account_metrics` + new tests pass |
+| **Phase 0 (`WP0`)** | Subagent | Baseline | Ready | `node --test --test-concurrency=1 tests/*.test.mjs` + velocity/sleep limits active + `reply-generate` smoke + CDP 9222 auth |
+| **Phase 1 (`WP1`)** | Subagent | `WP0` | Pending | `growth-analysis-refresh` non-empty regime-clean digest + `deboost_suspected` breaker tests + durable `account_metrics` |
 | **Phase 2 (`WP2`)** | Subagent | `WP1` | Pending | Watchlist populated (30–50 peers), `scout` ranks Tier A/B + emits `mainFeedCue`, `quote-prepare` works |
-| **Phase 3 (`WP3`)** | Subagent (after owner Proof Vault sign-off) | `WP1` | Pending (needs owner Proof Vault items) | 10-post 3-mood replay passes grounding/clarity checks; unattested claims fail closed |
-| **Phase 4 (`WP4`)** | Orchestrator + Owner | `WP2` + `WP3` | Pending | 3-block ARM canary clean, timers enabled, `growth-scorecard` active |
+| **Phase 3 (`WP3`)** | Subagent (after owner Proof Vault sign-off) | `WP1` | Pending (needs owner Proof Vault items) | 10-post 3-mood replay passes grounding/clarity checks; unattested claims fail closed; variable daily cadence active |
+| **Phase 4 (`WP4`)** | Orchestrator + Owner | `WP2` + `WP3` | Pending | 3-block ARM canary + 24h deboost check (`>5` views / non-zero eng) clean, timers enabled, `growth-scorecard` active |
 
 ## Subagent Orchestration Rules
 

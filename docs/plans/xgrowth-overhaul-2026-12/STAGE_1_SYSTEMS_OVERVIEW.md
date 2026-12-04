@@ -13,10 +13,31 @@
 - **Observed Empirical Reality (live ARM SQLite as of 2026-12-04):**
   - **Published queue breakdown (all-time, 820 items):** `775` replies (**94.5%**), `21` quotes (2.6%), `15` originals (1.8%), `7` reposts (0.9%), `2` threads (0.2%).
   - **Last 34 days (463 confirmed published attempts):** `461` replies (**99.6%**), `2` quotes (0.4%), `0` originals, `0` threads, `0` reposts.
-  - **Reach & engagement (500 measured posts):** median **1 view**, p90 32 views, max 864 views; 50 posts with likes (10%), 22 with replies (4.4%), only 9–12 with `profile_visits`/`new_follows`.
+  - **Reach & engagement (500 measured posts):** aggregate median **1 view**, p90 32 views, max 864 views; 50 posts with likes (10%), 22 with replies (4.4%), only 9–12 with `profile_visits`/`new_follows`. **Critical Simpson's Paradox finding (time-series addendum below):** that `1`-view aggregate was dominated by a single 72-hour burst on **Oct 9–11** (`395` posts = `51.4%` of all `768` sends) that triggered a ~24-day silent X reply-deboost; on unthrottled days (`Oct 7–8`, `Nov 4`, `Nov 13`), `@ham_zax` achieved **18–60 median views**, **78–142 p90 views**, and **20.0%–38.2% author reply-back rates**.
   - **Audience & network:** `64` followers in `account_metrics` (stale Sept capture; `72` in Nov 12 `growth_follower_observation_v1`), `517` following (`0.12` ratio), `14` niche-relevant followers, `5` mutuals, `4` recurring relationships, `564` one-off `interacted` accounts.
-  - **Health & learning:** Account Health `watch` (author response rate **21.7%** across 92 meaningful initial replies; conversation continuation rate **8.7%**, below 10% threshold), **74** due measurements, **0** learned rules.
+  - **Health & learning:** Account Health `watch` (author response rate **21.7%** across 92 meaningful initial replies; conversation continuation rate **8.7%**, below 10% threshold), **74** due measurements, **0** learned rules. Live `growth-policy` currently has **no sleep window** (`sleepStart: "00:00", sleepEnd: "00:00"`) and **no daily caps** (`reply/quote/original dailyLimit: null`) alongside a 5-minute timer (`288` wakes/day × `maxPublicMutations: 10`).
   - **Runtime:** `x-test-growth-agent.timer` and `x-test-growth-analytics.timer` disabled; `webharness-chrome.service` and `webharness-xvfb.service` stopped since Nov 26; `opencode2api-healthy-proxies.service` failing (`0/170` healthy exits for `deepseek-v4.1-flash-free`).
+
+### Addendum (2026-12-04): Time-Series Audit & Silent Reply-Deboost Discovery
+
+Joining all `768` `confirmed_published` rows in `publication_attempts` against `post_metrics` and `relationship_events` by calendar day exposes a hidden platform-enforcement regime that aggregate averages masked:
+
+| Date | Published | Non-Reply | Measured | Median Views | p90 Views | Likes | Replies | `target_reply` | Regime |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Oct 7** | `8` | `1` | `8` | **60** | **142** | `5` | `5` | — | Healthy small-account reach |
+| **Oct 8** | `25` | `5` | `25` | **18** | **78** | `3` | `6` | — | Healthy, ramping volume |
+| **Oct 9** | **`106`** | `1` | `106` | **`1`** | **`2`** | **`0`** | **`0`** | **`0`** | **CLIFF: X silent reply-deboost trips** |
+| **Oct 10** | **`214`** | `0` | `214` | **`1`** | **`2`** | **`0`** | **`0`** | **`0`** | **214 replies straight into spam bin** |
+| **Oct 11** | **`75`** | `0` | `75` | **`1`** | **`2`** | **`0`** | `1` | **`0`** | **395 posts in 72h → 0 likes** |
+| **Oct 12–Nov 2** | `102` *(5 active days)* | `2` | `101` | **`1–3`** | `6–13` *(2 Quotes: 186/222)* | `6` | `2` | **`0`** | **~24-day sticky shadow-deboost hysteresis** |
+| **Nov 3** | `110` | `0` | `109` | **6** | **51** | **`35`** | **`15`** | **`15`** | **Deboost lifts** |
+| **Nov 4** | `35` | `0` | `35` | **22** | **127** | **`10`** | **`7`** | **`7`** (`20.0%`) | Healthy reach restored |
+| **Nov 12** | `37` | `0` | `0` | — | — | — | — | `3` | Unmeasured in `post_metrics` |
+| **Nov 13** | `34` | `0` | `0` | — | — | — | — | **`13`** (**`38.2%`**) | **v6 voice performing strongly** |
+
+**Key structural takeaways:**
+1. `@ham_zax` had already triggered X Error `226` (*"This request looks like it might be automated"*) twice earlier (`account_health_observations` #1 & #4). When the 5-minute loop later blasted `106 → 214 → 75` replies/day on Oct 9–11, X stopped returning HTTP errors and silently binned **94% of replies** (`p90 <= 2` views) for ~3 weeks—while the 2 Quotes on Oct 12 still reached `186` and `222` views.
+2. `AGENTS.md` Hard Rule #5 (*"low reach alone is never a constraint"*) and Hard Rule #11 (*"no reply quotas, human-looking delays"*) were written to prevent false alarms on single posts, but left XGrowth blind to cohort-wide silent reply-deboosting and uncapped burst velocity (`sleepStart=00:00, sleepEnd=00:00, dailyLimit=null`). Re-enabling timers without velocity caps, a real IST sleep window, and a deboost circuit breaker risks immediately repeating Oct 9–11.
 
 ---
 
@@ -24,7 +45,7 @@
 
 | Node | Role & Key Modules | Edges In (Upstream) | Edges Out (Downstream) | Senior Engineer Verdict | Content Creator Verdict |
 | --- | --- | --- | --- | --- | --- |
-| **N1. Runtime & Scheduler** | 5-min timer, tab lease, model execution (`attached_live_session.mjs`, `growth-agent.yaml`, systemd) | Cron clock, Chrome CDP `9222`, Pi/Codex providers | Active `GrowthRun` session → `N2`, `N6` | **Red:** Timers off, Chrome/Xvfb down, all 7 roles bound to dead `opencode2api` proxy with no fallback | Nothing compounds if 24/7 uptime stalls |
+| **N1. Runtime & Scheduler** | 5-min timer, tab lease, model execution (`attached_live_session.mjs`, `growth-agent.yaml`, systemd) | Cron clock, Chrome CDP `9222`, Pi/Codex providers | Active `GrowthRun` session → `N2`, `N6` | **Red:** Timers off, Chrome/Xvfb down, all 7 roles bound to dead `opencode2api` proxy, and uncapped 24/7 cadence (`0` sleep hours, `dailyLimit: null`) ready to re-trigger spam bursts | Nothing compounds if uptime stalls or bursts trigger 3-week shadow-deboosts |
 | **N2. Discovery & Scout** | Collects X Momentum, X Latest, For You, HN, GitHub (`source_refresh.js`, `scout.js`, `tech_news.js`) | `N1` wake, `x_reads.js`, browser For You, `N7` relationship context | Ranked `T0` mentions, `T1` reply/quote cards, `T2` original inspiration → `N3`, `N4` | **Amber:** `x_latest`/`x_momentum` frequently time out or 429 and recycle stale snapshots | Finds viral threads to reply under rather than rising `150–25k` peers who follow back and hire |
 | **N3. Persona, Mood & Stance** | Identity, beliefs, stances, daily tone (`persona/hamza-v1.json`, `persona_tone.js`, `behavior.js`, `dynamic_expression.js`) | Owner edits, daily tone state, `N2` context | Persona slice + tone cue → `N4` | **Amber:** Clean schema, but `dynamic_expression` is orphaned and `persona_tone` is locked to `neutral` (`influence: 0`, capped at `0.1`) | **Severe bottleneck:** Polite, accurate, indistinguishable; no mood drift and total ban on personal build proof |
 | **N4. Writer & Gatekeeper** | Reply/Post generation + self-checks + independent review (`act_reply_writer.js`, `reply_contract.js`, `drafting.js`, `content_review.js`) | `N2` candidate, `N3` persona, recent 6 replies | Approved text + behavior → `N5`, `N6` | **Green (Replies) / Heavy (Main Feed):** v6 reply contract is lean; Originals/Quotes require a 6–8 call ceremony | Asymmetric friction causes the agent to default to 99.6% replies |
@@ -47,7 +68,8 @@
 1. **L1 — Missing Conversion Loop (Broken Reinforcing):** Good reply → profile click → visitor sees credible builder wall → Follow + DM/networking → higher `Thunder` in-network boost on next post. *Broken at step 3 (idle N5 wall + zero personal build proof).*
 2. **L2 — Asymmetric Friction Loop (Reinforcing):** High ceremony on Originals/Quotes + low friction on Replies → agent chooses Replies 99.6% of the time → profile stays empty → main-feed reach stays dead → agent avoids Originals even more.
 3. **L3 — Blind Adaptation Loop (Broken Balancing):** Publish → measure 15m/1h/6h/24h + profile visits/follows → adapt targeting/voice. *Infinite delay because `publication_measurements` stopped updating, analytics stalled, and `learning.js` thresholds never fire.*
-4. **L4 — Safety-vs-Magnetism Loop (Over-damped Balancing):** Fear of hallucination/bot cringe → ban personal projects, cap tone at `0.1`, remove variation → accurate polite replies that blend into background → one-word "thanks", low continuation (`8.7%`), zero follows.
+4. **L4 — Safety-vs-Magnetism Loop (Over-damped Balancing):** Fear of hallucination/bot cringe → ban personal projects, cap tone at `0.1`, remove variation → accurate polite replies that blend into background → low continuation (`8.7%`), zero follows.
+5. **L5 — Burst-Induced Silent Deboost & Hysteresis Loop (Unobserved Reinforcing Crash):** 288 wakes/day + `0` sleep hours + `dailyLimit: null` → burst (`100–214` replies/day) → X silently bins replies to `1–2` views for ~3 weeks → `health.js` ignores low reach (`Rule #5`) → agent keeps firing `380+` replies into the spam sink, extending the penalty and poisoning `N8` metrics.
 
 ### System Archetype
 **Shifting the Burden + Growth and Underinvestment.** Effort shifted onto high-volume, safe, detached cold replies (easy local action) while starving the three fundamental engines of `64 → 1,000` growth: **profile conversion proof (`N5`)**, **concentrated peer-cohort density (`N7`)**, and **closed-loop feedback (`N8`)**.
@@ -63,7 +85,7 @@
 | **1** | **Goals / Paradigm** | Redefine success from safe reply volume to **Peer Conversion & Profile Proof**: concentrate on a rotating `150–25k` builder ring, restore weekly Quotes/Originals, and add an owner-approved **Builder Proof Vault** | Keep strict factual grounding: cite only explicitly attested Proof Vault items |
 | **2** | **Information / Loops** | Close `N8 → N2/N3/N4`: unify metrics ledger, track sparse-safe **Author Reply-Back Rate** and **Breakout Hit Rate**, and feed a 14-day digest back into Scout & Writer | Use Laplace smoothing & rolling 14d windows so single outliers never hijack behavior |
 | **3** | **Rules / Friction** | Equalize Quote/Original friction (`quote-prepare`), raise daily mood influence (`0.1 → 0.45`) across 5 natural human states, and seed 6–10 real technical stances | Maintain crisp negative guardrails (no punching down, no launch interrogation, no hype slop) |
-| **4** | **Structure / Runtime** | Stabilize 24/7 ARM execution (`act.js` reply-context race, healthy role provider, Chrome/Xvfb CDP `9222`) and retire orphaned bandit/dead paths | Keep all atomic claim and no-blind-retry invariants untouched |
+| **4** | **Structure / Runtime** | Stabilize 24/7 ARM execution (`act.js` reply-context race, healthy role provider, Chrome/Xvfb CDP `9222`), enforce **IST sleep hours (`01:00–08:30`) + `<1k` daily caps (`reply: 15, quote: 2, original: 2`)**, add a `health.js` **silent deboost circuit breaker** (72h reply cooldown), and retire orphaned bandit paths | Keep all atomic claim and no-blind-retry invariants untouched; distinguish cohort-wide silent deboost (`>=15` mature replies at `p90<=3` & `0` eng) from single-post low reach |
 
 ### Watch Signals (Confirm / Falsify)
 - Median views rises from **1** → **15–80+**; Breakout Hit Rate (`>=10 views` or `>=1 eng`) crosses **40%+**.
