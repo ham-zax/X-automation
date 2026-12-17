@@ -4,27 +4,26 @@ import {
   useGrowthOperatorAction,
   type GrowthOperatorData,
 } from '../../api/client'
-import { Badge, Error, Loading, formatDateTime } from '../../components/primitives'
+import { Badge, Error, Loading, formatDateTime, type SemanticTone } from '../../components/primitives'
+import { operatorStatusView } from '../today/operatorStatus'
 
 function timestamp(value: number | null) {
   return value ? formatDateTime(value) : 'Not recorded'
 }
 
-function ReadinessCell({ label, ready, warning = false, value, detail }: {
+function ReadinessCell({ label, value, detail, tone = 'neutral' }: {
   label: string
-  ready: boolean
-  warning?: boolean
   value: string
   detail: string
+  tone?: SemanticTone
 }) {
   return (
-    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">{label}</span>
-        <span aria-hidden="true" className={`h-2 w-2 rounded-full ${ready ? 'bg-emerald-500' : warning ? 'bg-amber-500' : 'bg-slate-300'}`} />
-      </div>
-      <div className="mt-2 text-sm font-semibold text-slate-900">{value}</div>
-      <div className="mt-1 text-xs leading-5 text-slate-500">{detail}</div>
+    <div className="operator-state-card">
+      <dt>{label}</dt>
+      <dd className="mt-2 space-y-2">
+        <Badge tone={tone}>{value}</Badge>
+        <p>{detail}</p>
+      </dd>
     </div>
   )
 }
@@ -108,13 +107,8 @@ export function GrowthOperatorSettings() {
   const stateTone = grant.state === 'running' ? 'success' : grant.state === 'paused' ? 'warning' : grant.state === 'completed' ? 'info' : 'neutral'
   const liveAuthorityActive = grant.state === 'running' && grant.mode === 'live'
   const readiness = data.readiness
-  const browserReady = readiness.transports.browserAgent.runtimeAttached
-    && readiness.transports.browserAgent.browserMutation
-    && readiness.transports.browserAgent.xAuthenticated
-    && readiness.transports.browserAgent.accountVerified
-  const forYouReady = readiness.sensors.xForYou.fresh && readiness.sensors.xForYou.authenticatedAccountVerified
-  const reconciliationClear = readiness.reconciliation.activeCount === 0
-  const schedulerReady = readiness.scheduler.growthAgent.configured && readiness.scheduler.growthAgent.enabled
+  const status = operatorStatusView(readiness)
+  const forYou = readiness.sensors.xForYou
 
   return (
     <div className="space-y-6">
@@ -122,7 +116,7 @@ export function GrowthOperatorSettings() {
         <a href="#/settings" className="text-sm font-medium text-slate-500 hover:text-slate-700">← Settings</a>
         <h2 className="mt-2 text-2xl font-semibold text-slate-900">Growth Operator</h2>
         <p className="mt-1 max-w-3xl text-sm text-slate-600">
-          Owner control of the revisioned delegation. Start once, then the agent may execute bounded growth work without per-action approval ceremonies. Publication transport and external platform policy remain separate gates.
+          Manage the Growth Operator’s permission here. Agent activity, account checks, and publishing availability are separate.
         </p>
       </div>
 
@@ -179,54 +173,29 @@ export function GrowthOperatorSettings() {
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <div className="text-sm font-semibold text-slate-900">Operational readiness</div>
-            <p className="mt-1 text-sm text-slate-600">Permission is only the first gate. These are the live dependencies required to keep a Growth Run moving.</p>
+            <h3 className="text-sm font-semibold text-slate-900">Reported operator state</h3>
+            <p className="mt-1 text-sm text-slate-600">These values describe what the app observed, not a guarantee that a run or publication will start.</p>
           </div>
           <span className="text-xs text-slate-500">Observed {formatDateTime(readiness.generatedAt)}</span>
         </div>
-        <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+        <dl className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3" aria-label="Reported operator state">
+          <ReadinessCell label="Delegation" value={status.permission.label} detail={status.permission.detail} tone={status.permission.tone} />
+          <ReadinessCell label="Agent activity" value={status.agent.label} detail={status.agent.detail} tone={status.agent.tone} />
+          <ReadinessCell label="X account evidence" value={status.evidence.label} detail={status.evidence.detail} tone={status.evidence.tone} />
           <ReadinessCell
-            label="Permission"
-            ready={readiness.permission.live}
-            value={readiness.permission.live ? 'Live' : `${readiness.permission.state}`}
-            detail={`Delegation rev ${readiness.permission.revision}`}
+            label="For You snapshot" tone={forYou.fresh ? 'info' : 'neutral'}
+            value={forYou.fetchedAt ? `${forYou.count} stored · ${forYou.fresh ? 'fresh' : 'stale'}` : 'No snapshot recorded'}
+            detail={forYou.fetchedAt ? `Saved ${timestamp(forYou.fetchedAt)}` : 'This is separate from current account verification.'}
           />
           <ReadinessCell
-            label="Agent"
-            ready={readiness.reasoningAgent.attached}
-            value={readiness.reasoningAgent.attached ? 'Attached' : 'Not attached'}
-            detail={readiness.reasoningAgent.attached ? `${readiness.reasoningAgent.adapterType || 'agent'} · ${readiness.reasoningAgent.activeRunStage || 'idle'}` : 'No recent runtime heartbeat'}
+            label="Publication records" tone={status.open || status.unknown ? 'warning' : 'neutral'}
+            value={`${status.open} open · ${status.unknown} unresolved`}
+            detail={status.unknown ? 'Unknown results remain blocked. Do not resend them.' : 'An open attempt is not a confirmed send.'}
           />
-          <ReadinessCell
-            label="Browser"
-            ready={browserReady}
-            value={browserReady ? 'Ready' : 'Not ready'}
-            detail={browserReady ? `@${readiness.transports.browserAgent.accountObserved}` : 'Read, mutation, auth, or account check missing'}
-          />
-          <ReadinessCell
-            label="For You"
-            ready={forYouReady}
-            warning={!forYouReady}
-            value={forYouReady ? `${readiness.sensors.xForYou.count} fresh` : 'Refresh needed'}
-            detail={readiness.sensors.xForYou.fetchedAt ? timestamp(readiness.sensors.xForYou.fetchedAt) : 'No verified snapshot'}
-          />
-          <ReadinessCell
-            label="Reconcile"
-            ready={reconciliationClear}
-            warning={!reconciliationClear}
-            value={reconciliationClear ? 'Clear' : `${readiness.reconciliation.activeCount} active`}
-            detail={readiness.reconciliation.closedUnresolvedCount ? `${readiness.reconciliation.closedUnresolvedCount} historical unresolved · fenced` : 'No uncertain writes'}
-          />
-          <ReadinessCell
-            label="Scheduler"
-            ready={schedulerReady}
-            warning={!schedulerReady}
-            value={schedulerReady ? 'Active' : 'Not active'}
-            detail={readiness.scheduler.growthAgent.nextInvocationAt ? `Next ${timestamp(readiness.scheduler.growthAgent.nextInvocationAt)}` : 'No unattended wake scheduled'}
-          />
-        </div>
+          <ReadinessCell label="Growth Run schedule" value={status.schedule.label} detail={status.schedule.detail} tone={status.schedule.tone} />
+        </dl>
         <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-500">
-          <span>Background API daemon: {readiness.scheduler.backgroundAutomation.stale ? 'stale' : 'healthy'}</span>
+          <span>Background check: {status.backgroundCheckAt ? `${timestamp(status.backgroundCheckAt)}${status.backgroundStale ? ' · stale' : ''}` : 'not recorded'}</span>
           <span>Account health: {readiness.accountHealth.state}</span>
           {readiness.reasoningAgent.activeRunId && <span>Run {readiness.reasoningAgent.activeRunId.slice(0, 8)}…</span>}
         </div>
@@ -246,14 +215,11 @@ export function GrowthOperatorSettings() {
 
         <section className="rounded-xl border border-slate-200 bg-white p-5">
           <div className="flex flex-wrap items-center gap-2">
-            <strong className="text-slate-900">Publication transports</strong>
-            <Badge tone={browserReady ? 'success' : 'neutral'}>{browserReady ? 'Browser ready' : 'Browser unavailable'}</Badge>
-            <Badge tone={readiness.transports.xApi.credentialsPresent ? 'info' : 'neutral'}>{readiness.transports.xApi.credentialsPresent ? 'X API configured' : 'X API unavailable'}</Badge>
+            <strong className="text-slate-900">Official API background publishing</strong>
+            <Badge tone={status.publishing.tone}>{status.publishing.label}</Badge>
           </div>
-          <p className="mt-2 text-sm text-slate-700">
-            AUTO_POST is {data.autoPost ? 'configured' : 'off'}, but that flag is not publication readiness. Browser and X API capability are checked independently at the point of action.
-          </p>
-          <p className="mt-2 text-xs text-slate-500">Live delegation never bypasses exact-content gates, attempt identity, account-health constraints, or structural reconciliation.</p>
+          <p className="mt-2 text-sm text-slate-700">{status.publishing.detail}</p>
+          <p className="mt-2 text-xs text-slate-500">A saved X observation cannot verify the official API account. Approval and the account check are still required.</p>
         </section>
       </div>
 

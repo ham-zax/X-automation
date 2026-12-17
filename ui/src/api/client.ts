@@ -673,6 +673,7 @@ export interface OperatorReadiness {
   reasoningAgent: {
     attached: boolean
     adapterType: string
+    accountHandle?: string
     sessionId: string
     runId: string
     lastSeenAt: number | null

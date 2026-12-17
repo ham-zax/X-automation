@@ -1,5 +1,6 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import type { SemanticTone } from './primitives'
+import { revealNavOffset } from './workspaceNavLayout'
 
 const NAV_ITEMS = [
   { id: 'today', label: 'Overview', href: '#/today' },
@@ -20,9 +21,19 @@ const NAV_ICONS: Record<string, string> = {
 }
 
 export function WorkspaceNav({ active }: { active: string }) {
+  const navRef = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    const rail = navRef.current
+    const selected = rail?.querySelector('[aria-current="page"]')
+    if (!rail || !selected || rail.scrollWidth <= rail.clientWidth) return
+    const offset = revealNavOffset(rail.getBoundingClientRect(), selected.getBoundingClientRect())
+    if (Math.abs(offset) >= 1) rail.scrollBy({ left: offset, behavior: 'auto' })
+  }, [active])
+
   return (
     <div className="workspace-nav-wrap">
-      <nav className="workspace-nav app-primary-nav" aria-label="Primary">
+      <nav ref={navRef} className="workspace-nav app-primary-nav" aria-label="Primary">
         {NAV_ITEMS.map((item) => (
           <a
             key={item.id}
