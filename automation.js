@@ -270,7 +270,8 @@ export async function refreshBackgroundEditorialPlan({
 }
 
 function publicationAction(pipeline) {
-  return pipeline === 'reply' ? 'reply' : pipeline === 'quote' ? 'quote' : 'direct';
+  if (['reply', 'quote', 'repost'].includes(pipeline)) return pipeline;
+  return 'direct';
 }
 
 function reconciliationText(queueItem, draft) {

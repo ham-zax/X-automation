@@ -236,3 +236,23 @@ test('a rejection after the first thread part carries partial evidence, never no
   assert.equal(dispatches, 1);
   assert.equal(part, 2);
 });
+
+test('recovery projects a confirmed repost as a repost without transport or a separate output post', async () => {
+  const key = addSource(820001);
+  const queueItem = store.ensureQueueItem(key, { lane: 'main', pipeline: 'repost', status: 'drafting' });
+  store.saveQueueItem({ id: queueItem.id, status: 'approved', humanApprovedAt: Date.now() });
+  store.captureQueueApproval(key);
+  const { attempt } = store.claimQueueItemForPublication(queueItem.id, { transport: 'manual', claimHolder: 'offline-fixture' });
+  store.markPublicationAttemptSendStarted(attempt.attemptId);
+  reconciliation.confirmPublicationAttemptPublished(attempt.attemptId, {
+    evidence: { recorded: true, fixture: 'locally recorded completed repost' },
+  });
+
+  const result = await automation.reconcilePendingBrowserPublications({
+    authToken: null,
+    finder: async () => { throw new Error('Replaying a confirmed action cannot use a live transport.'); },
+  });
+  assert.equal(result.repaired.find(entry => entry.attemptId === attempt.attemptId)?.action, 'repost');
+  assert.equal(store.getQueueItem(queueItem.id).status, 'published');
+  assert.deepEqual(store.listCandidateActions(key).map(action => action.action), ['repost']);
+});
