@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useAudience, useAudienceReview, useAudienceUnfollow, type AudienceProfile, type AudienceReviewSuggestion } from '../../api/client'
+import { ApiError, useAudience, useAudienceReview, useAudienceUnfollow, type AudienceProfile, type AudienceReviewSuggestion } from '../../api/client'
 import { Badge, Disclosure, Error, Loading, Pending, StatCard, formatDateTime } from '../../components/primitives'
 
 const FIT_LABELS: Record<string, string> = {
@@ -18,6 +18,7 @@ function ProfileRow({ profile, review = null }: { profile: AudienceProfile; revi
   const unfollow = useAudienceUnfollow()
   const pending = unfollow.isPending && unfollow.variables === profile.username
   const failed = unfollow.isError && unfollow.variables === profile.username ? unfollow.error : null
+  const needsVerification = failed instanceof ApiError && ['UNFOLLOW_UNCERTAIN', 'REQUEST_TIMEOUT'].includes(failed.code ?? '')
   const signalsText = profile.signals.kind === 'exclusion'
     ? `Exclusion signals: ${profile.signals.terms.join(', ')}`
     : profile.signals.kind === 'deprioritized'
@@ -45,6 +46,8 @@ function ProfileRow({ profile, review = null }: { profile: AudienceProfile; revi
         <div className="flex flex-col items-end gap-2">
           {pending ? (
             <Pending label="Unfollowing…" />
+          ) : needsVerification ? (
+            <Badge tone="neutral">Verify on X</Badge>
           ) : profile.youFollow ? (
             <button
               onClick={() => unfollow.mutate(profile.username)}
@@ -79,7 +82,7 @@ function ProfileRow({ profile, review = null }: { profile: AudienceProfile; revi
         </div>
       )}
       {failed && (
-        <div className="mt-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{failed.message}</div>
+        <div className={`mt-2 rounded-md border px-3 py-2 text-xs ${needsVerification ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-red-200 bg-red-50 text-red-700'}`}>{failed.message}</div>
       )}
     </div>
   )

@@ -16,7 +16,7 @@ export function DraftPage({ draftId }: { draftId: number }) {
   const [editorBlocked, setEditorBlocked] = useState(false)
   const { data, isLoading, error, refetch } = useDraftEditor(Number.isFinite(draftId) ? draftId : null)
   const review = useQueueAction('review')
-  const approve = useQueueAction('approve')
+  const approve = useQueueAction<{ key: string; reviewRevision: string }>('approve')
 
   if (isLoading) {
     return <Loading message="Loading draft..." />
@@ -30,7 +30,14 @@ export function DraftPage({ draftId }: { draftId: number }) {
     return <Error message="That draft is no longer available." />
   }
 
-  const { flags, schedule, queueItem } = data
+  const { flags, schedule, queueItem, reviewRevision, backgroundPublication } = data
+  const approvalNote = backgroundPublication === 'configured'
+    ? 'Background posting is enabled. A scheduled cycle may publish this exact draft if it is due and the API verifies the configured account.'
+    : backgroundPublication === 'unavailable'
+      ? 'Background posting is requested, but the configured API cannot publish this draft right now.'
+      : backgroundPublication === 'off'
+        ? 'Background posting is off right now. Approval may be used if it is enabled later.'
+        : 'Verify publishing settings before relying on background publication.'
   const isReply = flags.engagementReply
   const actionError = (review.isError && review.error.message) || (approve.isError && approve.error.message) || null
 
@@ -56,7 +63,7 @@ export function DraftPage({ draftId }: { draftId: number }) {
           {editorBlocked && <Notice tone="warning" title="Save changes before review">Finish saving the editor changes before checking readiness or approving the saved text.</Notice>}
           {flags.canApproveReply && (
             <Notice tone="success" title="Ready for exact-reply approval">
-              Use the conversation view to freeze this text for the browser-agent execution lane.
+              Use the conversation view to approve this exact text and reply target without sending anything.
               {queueItem && (
                 <a href={`#/conversations/${encodeURIComponent(queueItem.candidateKey)}`} className="mt-2 inline-block text-sm font-semibold text-indigo-700 underline">Go to conversation →</a>
               )}
@@ -65,13 +72,16 @@ export function DraftPage({ draftId }: { draftId: number }) {
 
           {flags.approvedReplyReadyForBrowser && (
             <Notice tone="success" title="Approved — not sent yet">
-              The exact text is frozen for the persistent Growth Operator; browser execution will claim it only when the live target is ready.
+              The approval records the exact reply text and target. It has not been sent.
               {queueItem && (
                 <a href={`#/conversations/${encodeURIComponent(queueItem.candidateKey)}`} className="mt-2 inline-block text-sm font-semibold text-indigo-700 underline">Go to conversation →</a>
               )}
             </Notice>
           )}
 
+          {flags.replyApprovalNeedsReview && (
+            <Notice tone="warning" title="Review this reply again">The previous approval does not match the current text and target. Check readiness to review it again.</Notice>
+          )}
           {flags.canReview && (
             <div>
               <button
@@ -85,21 +95,21 @@ export function DraftPage({ draftId }: { draftId: number }) {
             </div>
           )}
 
-          {flags.canApprove && (
+          {flags.canApprove && reviewRevision && (
             <div className="operator-surface p-4" data-tone="success">
               {approve.isPending ? (
                 <Pending label="Approving…" />
               ) : (
                 <button
                   disabled={editorBlocked || review.isPending}
-                  onClick={() => approve.mutate({ key: data.candidate.key })}
+                  onClick={() => approve.mutate({ key: data.candidate.key, reviewRevision })}
                   className="action-button" data-variant="success"
                 >
                   Approve for publishing
                 </button>
               )}
               <div className="mt-1 text-xs text-slate-600">
-                Approval is not publication. {data.schedule?.automation ? 'Automation may publish it at the planned time.' : 'Automation is off; nothing is auto-published.'}
+                This approves the version shown here; it does not publish it now. {approvalNote}
               </div>
             </div>
           )}

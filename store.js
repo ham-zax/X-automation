@@ -1,3 +1,4 @@
+import { hasRequiredPostCounts, measurementPostCounts, observedCount } from './measurement_counts.js';
 import { DomainValidationError } from './errors.js';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'fs';
@@ -1526,6 +1527,9 @@ function canonicalPublicationMaterial(queueItem, draft, candidate = null) {
       const url = String(cand?.url || '');
       const match = url.match(/\/status\/(\d+)/);
       contentMaterial.quoteTweetId = match ? match[1] : '';
+    } else if (pipeline === 'reply') {
+      contentMaterial.targetTweetId = String(queueItem?.targetTweetId || '');
+      contentMaterial.targetUsername = String(queueItem?.targetUsername || '');
     }
   }
   return { content: contentMaterial, media: mediaMaterial };
@@ -1693,6 +1697,25 @@ export function computeApprovalFingerprint(queueItem, draft, candidate = null) {
     writingStrategySelectionId: writingSelection?.id ?? null,
     material,
   };
+}
+
+export function getQueueReviewRevision(queueItem, draft, candidate) {
+  if (queueItem?.status !== 'needs_review' || !candidate) return null;
+  if (queueItem.pipeline !== 'repost' && (!draft || draft.candidateKey !== queueItem.candidateKey
+    || (queueItem.draftId != null && queueItem.draftId !== draft.id))) return null;
+  const reviewedDraft = queueItem.pipeline === 'repost' ? null : draft;
+  const { material, gateHash, evidenceReviewHash, writingStrategySelectionId } =
+    computeApprovalFingerprint(queueItem, reviewedDraft, candidate);
+  return hashCanonical({
+    queue: { id: queueItem.id, updatedAt: queueItem.updatedAt, lane: queueItem.lane, pipeline: queueItem.pipeline },
+    candidate: { key: candidate.key, url: candidate.url || '', title: candidate.title || '', text: candidate.text || '' },
+    draft: reviewedDraft ? {
+      id: reviewedDraft.id, updatedAt: reviewedDraft.updatedAt,
+      body: reviewedDraft.body || '', threadParts: reviewedDraft.threadParts || [],
+    } : null,
+    material, gateHash, evidenceReviewHash, writingStrategySelectionId,
+    growthFocusRevision: getNicheProfileRevision(),
+  });
 }
 
 export const PUBLICATION_ATTEMPT_STATES = Object.freeze([
@@ -1920,6 +1943,33 @@ function requireAutonomousActivity({ action, now, runId, editorial, candidateKey
   return decision;
 }
 
+// Both delegated reply paths spend the same owner's live budget. Call only
+// inside the transaction that creates or starts the attempt.
+function requireLiveReplyBudget({ grantRevision = null, sending = false, now }) {
+  const grant = getAutonomousReplyGrantState() || {};
+  const revision = Number(grant.revision);
+  if (grant.state !== 'running' || grant.mode !== 'live' || !Number.isSafeInteger(revision) || revision < 1
+    || (grantRevision != null && revision !== Number(grantRevision))) {
+    throw new DomainValidationError('Autonomous Reply grant is not current and running/live.');
+  }
+  const liveBudget = Number(grant.liveBudget);
+  const budgetUsed = Number(grant.budgetUsed ?? 0);
+  if (!Number.isSafeInteger(liveBudget) || liveBudget <= 0 || !Number.isSafeInteger(budgetUsed) || budgetUsed < 0
+    || (sending ? budgetUsed < 1 || budgetUsed > liveBudget : budgetUsed >= liveBudget)) {
+    throw new DomainValidationError('Autonomous reply live budget has no remaining capacity or the reservation is no longer valid.');
+  }
+  if (getAccountHealthSummary({ now }).health.state === 'constrained') {
+    throw new DomainValidationError('Autonomous reply blocked by constrained Account Health.');
+  }
+  return grant;
+}
+
+function reserveReplyBudget(grant, timestamp) {
+  saveAutonomousReplyGrantState({
+    ...grant, budgetUsed: Number(grant.budgetUsed ?? 0) + 1, lastClaimAt: timestamp,
+  });
+}
+
 function insertPublicationAttempt(queueItem, {
   runId = null,
   transport = '',
@@ -2041,24 +2091,6 @@ export function claimActPublication({
   if (!Number.isFinite(timestamp)) throw new DomainValidationError('act claim timestamp must be numeric.');
   const holder = String(claimHolder || '').trim() || 'act_bridge';
 
-  if (getAccountHealthSummary({ now: timestamp }).health.state === 'constrained') {
-    throw new DomainValidationError('act blocked: Account Health is CONSTRAINED.');
-  }
-  let grantRevision = null;
-  if (pipeline === 'reply') {
-    const grant = getAutonomousReplyGrantState() || {};
-    if (grant.state !== 'running' || grant.mode !== 'live') {
-      throw new DomainValidationError('act reply blocked: the autonomous-reply grant is not running/live.');
-    }
-    grantRevision = Number(grant.revision);
-  } else {
-    const grant = getGrowthOperatorDelegation() || {};
-    if (grant.state !== 'running' || grant.mode !== 'live') {
-      throw new DomainValidationError(`act ${pipeline} blocked: the Growth Operator delegation is not running/live.`);
-    }
-    grantRevision = Number(grant.revision);
-  }
-
   const key = String(candidateKey || '').trim()
     || String(targetUrl || '').trim()
     || (targetId ? `act:${pipeline}:${targetId}` : `act:${pipeline}:${hashCanonical(body).slice(0, 16)}:${new Date(timestamp).toISOString().slice(0, 10)}`);
@@ -2067,6 +2099,19 @@ export function claimActPublication({
   const approvedContentHash = hashCanonical(body);
 
   return runStoreTransaction(() => {
+    const replyGrant = pipeline === 'reply' ? requireLiveReplyBudget({ now: timestamp }) : null;
+    const grant = replyGrant || getGrowthOperatorDelegation();
+    const grantRevision = Number(grant.revision);
+    if (!replyGrant && (grant.state !== 'running' || grant.mode !== 'live')) {
+      throw new DomainValidationError(`act ${pipeline} blocked: the Growth Operator delegation is not running/live.`);
+    }
+    if (!replyGrant && getAccountHealthSummary({ now: timestamp }).health.state === 'constrained') {
+      throw new DomainValidationError('act blocked: Account Health is CONSTRAINED.');
+    }
+    const authority = {
+      type: 'delegated_act', action: pipeline, grantRevision,
+      ...(replyGrant ? { replyBudgetReserved: true } : {}),
+    };
     if ((process.env.X_GROWTH_REPLY_WRITER_MODE || 'profile') === 'profile') {
       const selected = requireActWriterSelection({ ...writerSelection, action: pipeline, text: body,
         targetUrl, targetTweetId: targetId, candidateKey, runId, sessionId: holder, behavior: editorial?.behavior });
@@ -2093,9 +2138,10 @@ export function claimActPublication({
       queueItem = getQueueItemByCandidate(key);
     }
     if (!queueItem) throw new DomainValidationError(`act queue item could not be created for ${key}.`);
-    if (['published', 'unresolved', 'ignored', 'expired', 'failed'].includes(queueItem.status)
+    if (['publishing', 'published', 'unresolved', 'ignored', 'expired', 'failed'].includes(queueItem.status)
+      || getQueueApprovalAuthority(queueItem) || queueItem.humanApprovedAt != null || queueItem.approvedText
       || queueItem.publishedAt != null || queueItem.outputTweetId) {
-      throw new DomainValidationError(`act target is already terminal as ${queueItem.status}; never re-send.`);
+      throw new DomainValidationError(`act target already has protected work in ${queueItem.status}; never re-send.`);
     }
     queueItem = saveQueueItem({
       ...queueItem,
@@ -2109,7 +2155,7 @@ export function claimActPublication({
       publishStartedAt: null,
       publishError: null,
       approvalSnapshot: {
-        authority: { type: 'delegated_act', action: pipeline, grantRevision },
+        authority,
         verificationProvenance: {
           authorityType: 'delegated_act',
           sourceReferences: targetUrl ? [targetUrl] : [key],
@@ -2148,7 +2194,7 @@ export function claimActPublication({
       actionType,
       fingerprint,
       Number.isInteger(grantRevision) ? grantRevision : null,
-      JSON.stringify({ type: 'delegated_act', action: pipeline, grantRevision }),
+      JSON.stringify(authority),
       body,
       approvedContentHash,
       targetId || null,
@@ -2171,6 +2217,7 @@ export function claimActPublication({
       timestamp,
     );
     const claimed = saveQueueItem({ ...getQueueItem(Number(queueItem.id)), status: 'publishing', publishStartedAt: timestamp, publishError: null });
+    if (replyGrant) reserveReplyBudget(replyGrant, timestamp);
     return { candidate: getCandidate(key), queueItem: claimed, attempt: getPublicationAttempt(attemptId) };
   });
 }
@@ -2184,6 +2231,50 @@ export function markPublicationAttemptSendStarted(attemptId, { preSendEvidence =
     if (attempt.state === 'send_started') throw new DomainValidationError('Publication send already started; execution authorization cannot be replayed.');
     if (attempt.state !== 'claimed') throw new DomainValidationError(`Publication attempt ${attemptId} cannot start send from ${attempt.state}.`);
     assertPublicationRunCapacity(attempt.runId, attempt.claimHolder, timestamp, { sending: true });
+    const queueItem = getQueueItem(attempt.queueItemId);
+    if (!queueItem || queueItem.status !== 'publishing' || queueItem.pipeline !== attempt.pipeline
+      || queueItem.publishedAt != null || queueItem.outputTweetId
+      || getLatestPublicationAttemptForQueueItem(queueItem.id)?.attemptId !== attempt.attemptId) {
+      throw new DomainValidationError('Publication attempt no longer owns the publishing queue item.');
+    }
+    const authority = attempt.authoritySnapshot;
+    if (authority.type === 'autonomous_reply' || (authority.type === 'delegated_act' && attempt.pipeline === 'reply')) {
+      if (authority.grantRevision == null || (authority.type === 'delegated_act' && authority.replyBudgetReserved !== true)) {
+        throw new DomainValidationError('Autonomous reply attempt has no valid budget reservation; do not send.');
+      }
+      requireLiveReplyBudget({ grantRevision: authority.grantRevision, sending: true, now: timestamp });
+      if (getSilentReplyDeboostStatus({ now: timestamp }).active) {
+        throw new DomainValidationError('Autonomous reply paused by silent deboost circuit breaker.');
+      }
+      if (String(queueItem.targetTweetId || '') !== String(attempt.targetTweetId || '') || queueItem.humanApprovedAt != null) {
+        throw new DomainValidationError('Autonomous reply target or authority changed after claim.');
+      }
+      if (authority.type === 'delegated_act' && String(queueItem.approvedText || '').trim() !== attempt.approvedContent) {
+        throw new DomainValidationError('Delegated reply text changed after claim.');
+      }
+      if (authority.type === 'autonomous_reply') {
+        const decision = getAutonomousReplyDecision(Number(authority.decisionId));
+        if (!decision || decision.decision !== 'sending' || decision.candidateKey !== attempt.candidateKey
+          || Number(decision.claimedAt) !== Number(attempt.claimedAt)
+          || Number(decision.grantRevision) !== Number(authority.grantRevision)
+          || String(decision.exactReply || '').trim() !== attempt.approvedContent) {
+          throw new DomainValidationError('Autonomous reply decision changed after the budget was reserved.');
+        }
+      }
+    } else if (authority.type === 'delegated_act' || authority.type === 'mission_agent') {
+      const grant = getGrowthOperatorDelegation();
+      if (grant.state !== 'running' || grant.mode !== 'live' || Number(grant.revision) !== Number(authority.grantRevision)
+        || getAccountHealthSummary({ now: timestamp }).health.state === 'constrained') {
+        throw new DomainValidationError('Live Growth Operator authority is no longer current for this publication attempt.');
+      }
+    }
+    if (attempt.pipeline === 'reply' && authority.type === 'human'
+      && (!hasCurrentHumanReplyApproval(queueItem)
+        || Number(queueItem.humanApprovedAt) !== Number(authority.humanApprovedAt)
+        || String(queueItem.targetTweetId) !== String(attempt.targetTweetId)
+        || String(queueItem.approvedText).trim() !== attempt.approvedContent)) {
+      throw new DomainValidationError('Human reply approval changed after claim; review the exact target and draft again.');
+    }
     db.prepare(`UPDATE publication_attempts SET state = 'send_started', send_started_at = ?,
       pre_send_evidence_json = ?, updated_at = ? WHERE attempt_id = ? AND state = 'claimed'`).run(
       timestamp,
@@ -3075,7 +3166,7 @@ export function claimApprovedEngagementReplyForPublication(id, {
   return runStoreTransaction(() => {
     const preItem = getQueueItem(Number(id));
     if (!preItem || preItem.lane !== 'engagement' || preItem.pipeline !== 'reply' || preItem.status !== 'approved') return null;
-    if (!preItem.humanApprovedAt || !String(preItem.approvedText || '').trim() || !String(preItem.targetTweetId || '').trim()) return null;
+    if (!hasCurrentHumanReplyApproval(preItem)) return null;
     if (preItem.publishedAt || preItem.outputTweetId) return null;
     const fingerprint = computePublicationActionFingerprint(preItem);
     const fenced = getDuplicateFencedPublicationAttempt(fingerprint);
@@ -3203,16 +3294,6 @@ export function markQueuePublished(id, tweetId, outputUrl = null, { publishedAt 
 
 // Call after confirmPublicationAttemptNotSent: that reconciler restores delegated_act items to approved,
 // which would let the scheduler pick up a row whose send was already refused. Move it back to drafting.
-export function releaseActQueueItemAfterNotSent(id, { reason = 'browser proved the send was never dispatched', now = Date.now() } = {}) {
-  const timestamp = Number(now);
-  if (!Number.isFinite(timestamp)) throw new DomainValidationError('releaseActQueueItemAfterNotSent requires a numeric now timestamp.');
-  const result = db.prepare(`UPDATE queue_items SET status = 'drafting', publish_error = ?, updated_at = ?
-      WHERE id = ? AND status IN ('publishing', 'approved')`)
-    .run(String(reason).slice(0, 500), timestamp, Number(id));
-  if (Number(result.changes || 0) !== 1) throw new DomainValidationError(`Queue item ${id} is not in publishing or approved state.`);
-  return getQueueItem(Number(id));
-}
-
 const ENGAGEMENT_TERMINAL_STATUSES = new Set(['ignored', 'expired', 'published', 'failed', 'unresolved']);
 
 export function ensureEngagementItem(item = {}) {
@@ -3430,15 +3511,9 @@ export function claimAutonomousReplyDecision(id, {
     const actionFingerprint = computePublicationActionFingerprint(queueItem, { approvedContentHash });
     const fenced = getDuplicateFencedPublicationAttempt(actionFingerprint);
     if (fenced) throw new DomainValidationError(`Autonomous Reply is duplicate-fenced by attempt ${fenced.attemptId} (${fenced.state}).`);
-    const storedGrant = db.prepare('SELECT value FROM app_state WHERE key = ?').get(AUTONOMOUS_REPLY_GRANT_STATE_KEY)?.value;
-    const grant = json(storedGrant, {});
-    if (grant.state !== 'running' || grant.mode !== 'live' || Number(grant.revision) !== Number(grantRevision)) {
-      throw new DomainValidationError('Autonomous reply authority changed before claim.');
-    }
-    const liveBudget = Number(grant.liveBudget);
-    const budgetUsed = Number(grant.budgetUsed || 0);
-    if (!Number.isInteger(liveBudget) || liveBudget <= 0 || budgetUsed >= liveBudget) {
-      throw new DomainValidationError('Autonomous reply live budget has no remaining capacity.');
+    const grant = requireLiveReplyBudget({ grantRevision, now: timestamp });
+    if (getSilentReplyDeboostStatus({ now: timestamp }).active) {
+      throw new DomainValidationError('Autonomous reply paused by silent deboost circuit breaker.');
     }
     const changed = db.prepare(`UPDATE autonomous_reply_decisions
       SET decision = 'sending', claimed_at = ?, updated_at = ?
@@ -3469,10 +3544,8 @@ export function claimAutonomousReplyDecision(id, {
       approvedContent: exactReply,
       approvedContentHash,
     });
-    const nextGrant = { ...grant, budgetUsed: budgetUsed + 1, lastClaimAt: timestamp };
-    db.prepare(`INSERT INTO app_state(key, value) VALUES (?, ?)
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
-      .run(AUTONOMOUS_REPLY_GRANT_STATE_KEY, JSON.stringify(nextGrant));
+    reserveReplyBudget(grant, timestamp);
+    const nextGrant = getAutonomousReplyGrantState();
     db.exec('COMMIT');
     return { decision: getAutonomousReplyDecision(id), grant: nextGrant, queueItem: claimedQueueItem, attempt };
   } catch (error) {
@@ -4789,7 +4862,7 @@ export function getAccountHealthSummary({ now = Date.now() } = {}) {
   for (const target of saturationTargets) saturationDistribution[target.band]++;
 
   const networkQuality = summarizeNetworkQuality(profiles, events30d);
-  const recentReplies = listRecentPublishedReplies({ since: sevenDaysAgo, limit: 50 });
+  const recentReplies = listRecentPublishedReplies({ since: Math.max(0, sevenDaysAgo), limit: 50 });
   const repetition = analyzeReplyRepetition(recentReplies);
   const meaningfulOutbound30d = events30d.filter((event) => ['our_reply', 'our_quote'].includes(event.eventType) && meaningfulHealthEvent(event));
   const responseEvents30d = events30d.filter((event) => ['target_reply', 'target_quote', 'target_repost'].includes(event.eventType) && meaningfulHealthEvent(event));
@@ -5234,9 +5307,9 @@ export function getPublicationFollowerBaseline(queueItemId, { fallbackFollowers 
       delayMinutes: Math.max(0, (Number(after.captured_at) - queueItem.publishedAt) / 60_000),
     };
   }
-  const followers = Number(fallbackFollowers);
-  const capturedAt = Number(fallbackAt);
-  if (!Number.isFinite(followers) || !Number.isFinite(capturedAt)) throw new DomainValidationError(`Follower baseline unavailable for queue item ${queueItemId}.`);
+  const followers = observedCount(fallbackFollowers);
+  const capturedAt = fallbackAt == null ? NaN : Number(fallbackAt);
+  if (followers === null || !Number.isFinite(capturedAt)) throw new DomainValidationError(`Follower baseline unavailable for queue item ${queueItemId}.`);
   return {
     capturedAt,
     followers,
@@ -5269,7 +5342,7 @@ export function recordPublicationMeasurement(measurement = {}, { observedPublish
     overlappingMainFeedPublications: countOverlappingMainFeedPublications(queueItem.id, baselineAt, capturedAt),
     ...(measurement.attribution || {}),
   };
-  const hasFollowerEvidence = observedPublishedAt == null || measurement.metadata?.followerEvidenceAvailable !== false;
+  const hasFollowerEvidence = measurement.metadata?.followerEvidenceAvailable !== false;
   const followerDelta = followers - baselineFollowers;
   const normalized = normalizeContentMeasurement({
     views: Number(measurement.views || 0), likes: Number(measurement.likes || 0),
@@ -5310,20 +5383,21 @@ export function recordPublicationMeasurement(measurement = {}, { observedPublish
 export function listDueMeasurementWindows(now = Date.now()) {
   const timestamp = Number(now);
   if (!Number.isFinite(timestamp)) throw new DomainValidationError('Measurement due-window timestamp must be numeric.');
-  const published = db.prepare(`SELECT * FROM queue_items
-    WHERE lane IN ('main', 'main_feed') AND status = 'published'
-      AND published_at IS NOT NULL AND output_tweet_id IS NOT NULL
-    ORDER BY published_at ASC, id ASC`).all().map(decodeQueueItem);
-  const due = [];
-  for (const queueItem of published) {
-    const recorded = new Set(db.prepare('SELECT window_minutes FROM publication_measurements WHERE queue_item_id = ?')
-      .all(queueItem.id).map((row) => Number(row.window_minutes)));
-    for (const windowMinutes of PUBLICATION_MEASUREMENT_WINDOWS) {
-      const dueAt = queueItem.publishedAt + windowMinutes * 60_000;
-      if (timestamp >= dueAt && !recorded.has(windowMinutes)) due.push({ queueItem, queueItemId: queueItem.id, tweetId: queueItem.outputTweetId, windowMinutes, dueAt });
-    }
-  }
-  return due;
+  const windowRows = PUBLICATION_MEASUREMENT_WINDOWS.map(() => '(?)').join(', ');
+  const rows = db.prepare(`WITH windows(minutes) AS (VALUES ${windowRows})
+    SELECT q.*, w.minutes AS measurement_window_minutes
+    FROM queue_items q CROSS JOIN windows w
+    WHERE q.lane IN ('main', 'main_feed') AND q.status = 'published'
+      AND q.published_at IS NOT NULL AND q.output_tweet_id IS NOT NULL
+      AND q.published_at + w.minutes * 60000 <= ?
+      AND NOT EXISTS (SELECT 1 FROM publication_measurements m
+        WHERE m.queue_item_id = q.id AND m.window_minutes = w.minutes)
+    ORDER BY q.published_at ASC, q.id ASC, w.minutes ASC`).all(...PUBLICATION_MEASUREMENT_WINDOWS, timestamp);
+  return rows.map((row) => {
+    const queueItem = decodeQueueItem(row);
+    const windowMinutes = row.measurement_window_minutes;
+    return { queueItem, queueItemId: queueItem.id, tweetId: queueItem.outputTweetId, windowMinutes, dueAt: queueItem.publishedAt + windowMinutes * 60_000 };
+  });
 }
 
 export function listPublicationMeasurementSeries({ limit = 30 } = {}) {
@@ -6070,6 +6144,14 @@ function draftApprovalInvalidationReason(queueItem, draft) {
     return 'draft cited evidence or content review changed after approval';
   }
   return '';
+}
+
+export function hasCurrentHumanReplyApproval(queueItem, draft = null) {
+  if (!queueItem?.humanApprovedAt || !String(queueItem.approvedText || '').trim() || !String(queueItem.targetTweetId || '').trim()
+    || queueItem.approvalInvalidatedAt != null) return false;
+  const current = draft || getDraftByCandidate(queueItem.candidateKey);
+  return Boolean(current?.status === 'ready' && current.id === queueItem.draftId && current.body === queueItem.approvedText
+    && !draftApprovalInvalidationReason({ ...queueItem, status: 'approved' }, current));
 }
 
 export function saveDraft(draft, { expectedUpdatedAt = draft.updatedAt } = {}) {
@@ -6936,16 +7018,12 @@ function closeObservedPublicationWindows(queueItem, post, capturedAt, metricSour
   }
 }
 
-export function recordPerformanceSnapshot({ profile, posts = [], capturedAt = Date.now(), metricSource = 'profile' }) {
+export function recordPerformanceSnapshot({ profile, posts = [], capturedAt = Date.now(), metricSource = 'profile', closePublicationWindows = true }) {
   const timestamp = Number(capturedAt);
   if (!Number.isFinite(timestamp) || timestamp <= 0) throw new DomainValidationError('Performance snapshot capturedAt must be a positive timestamp.');
   const source = String(metricSource || '').trim();
   if (!source) throw new DomainValidationError('Performance snapshot metricSource is required.');
-  const rawFollowers = profile?.followersCount;
-  const followers = typeof rawFollowers === 'number'
-    || (typeof rawFollowers === 'string' && rawFollowers.trim())
-    ? Number(rawFollowers)
-    : NaN;
+  const followers = observedCount(profile?.followersCount);
   const optionalNumber = (value) => {
     if (value == null || value === '' || value === '-') return null;
     const number = Number(value);
@@ -6979,13 +7057,10 @@ export function recordPerformanceSnapshot({ profile, posts = [], capturedAt = Da
       if (!post.id) continue;
       const id = String(post.id);
       const publishedAt = Number(post.timestamp || 0) || findAttempt.get(id)?.created_at || snowflakeTweetTimeMs(id, timestamp);
-      const views = Number(post.views || 0);
-      const likes = Number(post.likes || 0);
-      const reposts = Number(post.retweets ?? post.reposts ?? 0);
-      const replies = Number(post.replies || 0);
-      const bookmarks = optionalNumber(post.bookmarks);
+      const counts = measurementPostCounts(post);
+      const { views, likes, reposts, replies, bookmarks } = counts;
       insert.run(
-        id, timestamp, post.text || '', publishedAt, views, likes, reposts, replies,
+        id, timestamp, post.text || '', publishedAt, views ?? 0, likes ?? 0, reposts ?? 0, replies ?? 0,
         source,
         bookmarks,
         optionalNumber(post.shares),
@@ -6994,6 +7069,7 @@ export function recordPerformanceSnapshot({ profile, posts = [], capturedAt = Da
         optionalNumber(post.engagementRatePct),
         optionalNumber(post.mediaViews),
       );
+      if (!closePublicationWindows || !hasRequiredPostCounts(counts)) continue;
       for (const queueItem of findPublishedQueueItems.all(id)) {
         try {
           closeObservedPublicationWindows(queueItem, { id, publishedAt, views, likes, reposts, replies, bookmarks }, timestamp, source);

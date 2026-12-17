@@ -204,6 +204,12 @@ await test('driveBrowserSend returns not_sent when the Post button is missing', 
   assert.equal(result.evidence?.notSentProof?.kind, 'mutation_not_dispatched');
 });
 
+await test('driveBrowserSend has no default live browser transport', async () => {
+  const result = await act.driveBrowserSend({ action: 'original', expectedText: 'Offline only' });
+  assert.equal(result.outcome, 'not_sent');
+  assert.equal(result.reason, 'direct_browser_publication_disabled');
+});
+
 // Fixed clock for the recency fence; ids are snowflakes minted at a given offset from it.
 const NOW = Date.UTC(2026, 9, 8, 12, 0, 0);
 const idAt = (ms) => ((BigInt(ms - 1288834974657) << 22n) | 1n).toString();
@@ -389,9 +395,8 @@ await test('driveBrowserSend does not publish from a toast that links the target
       after: { active_tab: 'tab-2', snapshot: `Your post was sent https://x.com/ham_zax/status/${FRESH_ID}`, refs: {} },
     }),
   });
-  assert.equal(ownToast.outcome, 'published');
-  assert.equal(ownToast.evidence.outputTweetId, FRESH_ID);
-  assert.equal(ownToast.evidence.outputUrl, `https://x.com/ham_zax/status/${FRESH_ID}`);
+  assert.equal(ownToast.outcome, 'unresolved');
+  assert.equal(ownToast.evidence.outputTweetId, undefined);
 });
 
 // Real wh-browser devtools output is markdown, not JSON; these helpers mirror that shape.
@@ -600,15 +605,15 @@ await test('driveBrowserSend publishes from markdown devtools output and ignores
   assert.ok(!JSON.stringify(result).includes('SECRET'), 'header values never reach the result');
 });
 
-await test('driveBrowserSend takes rest_id from a truncated CreateTweet response only when anchored to the tweet result', async () => {
+await test('driveBrowserSend leaves a truncated CreateTweet response unresolved even with a fresh rest_id', async () => {
   const anchored = `{"data":{"create_tweet":{"tweet_results":{"result":{"__typename":"Tweet","rest_id":"${FRESH_ID}","core":{"user_results":{"result":{"rest_id":"42","legacy":{"screen_name":"ham_zax","descr\n... <truncated>`;
-  const published = await act.driveBrowserSend(originalSend, mdBrowser({
+  const incomplete = await act.driveBrowserSend(originalSend, mdBrowser({
     composer: postComposer(),
     rows: [{ reqid: 1, method: 'POST', url: CREATE_URL }],
     details: { 1: mdDetail({ requestBody: createTweetBody({ text: POST_TEXT }), responseBody: anchored }) },
   }));
-  assert.equal(published.outcome, 'published');
-  assert.equal(published.evidence.outputTweetId, FRESH_ID);
+  assert.equal(incomplete.outcome, 'unresolved');
+  assert.equal(incomplete.evidence.outputTweetId, undefined);
 
   const userOnly = `{"data":{"viewer":{"user_results":{"result":{"__typename":"User","rest_id":"42","legacy":{"screen_name":"ham_zax"}}}}},"x":"\n... <truncated>`;
   const notPublished = await act.driveBrowserSend(originalSend, mdBrowser({
@@ -630,16 +635,16 @@ await test('driveBrowserSend ignores a matching CreateTweet whose snowflake id i
   assert.equal(result.evidence?.outputTweetId, undefined);
 });
 
-await test('driveBrowserSend toast fallback takes our fresh status link and skips an older one', async () => {
+await test('driveBrowserSend never treats recent account links or a toast as proof of the exact send', async () => {
   const fresh = await act.driveBrowserSend(originalSend, {
     ...fakeBrowser({
       composer: postComposer(),
       after: { active_tab: 'tab-2', snapshot: `Your post was sent https://x.com/ham_zax/status/${OLD_ID} https://x.com/ham_zax/status/${FRESH_ID}`, refs: {} },
     }),
   });
-  assert.equal(fresh.outcome, 'published');
-  assert.equal(fresh.reason, 'toast_view_link');
-  assert.equal(fresh.evidence.outputTweetId, FRESH_ID);
+  assert.equal(fresh.outcome, 'unresolved');
+  assert.equal(fresh.reason, 'sent_toast_without_link');
+  assert.equal(fresh.evidence.outputTweetId, undefined);
 
   const onlyOld = await act.driveBrowserSend(originalSend, {
     ...fakeBrowser({
@@ -676,22 +681,26 @@ await test('attribution, number and placeholder regexes flag real claims and pas
   assert.doesNotThrow(() => act.validateActInput({ action: 'original', text: 'See the [link] in the thread notes' }));
 });
 
-await test('not_sent reconciliation followed by the act release leaves the queue item out of approved', async () => {
+await test('proven not_sent atomically releases delegated act and refunds the exact reservation once', async () => {
   const { confirmPublicationAttemptNotSent } = await import(`${rootUrl}publication_reconciliation.js`);
+  const before = store.getAutonomousReplyGrantState().budgetUsed;
   const claim = store.claimActPublication({
     action: 'reply', text: 'Fresh wording for a fresh target about retries.', targetTweetId: '555200',
     targetUrl: 'https://x.com/builder/status/555200', claimHolder: 'test-session',
   });
-  const resolved = confirmPublicationAttemptNotSent(claim.attempt.attemptId, {
+  assert.equal(store.getAutonomousReplyGrantState().budgetUsed, before + 1);
+  const proof = {
     reason: 'test: composer refused before click',
     evidence: { sendBoundaryCrossed: false, notSentProof: { kind: 'mutation_not_dispatched', detail: 'test: composer refused before click' } },
     now: Date.now(),
-  });
+  };
+  const resolved = confirmPublicationAttemptNotSent(claim.attempt.attemptId, proof);
   assert.equal(resolved.attempt.state, 'confirmed_not_sent');
-  assert.equal(store.getQueueItem(claim.queueItem.id).status, 'approved', 'reconciler restores delegated_act items to approved');
-  const released = store.releaseActQueueItemAfterNotSent(claim.queueItem.id, { reason: 'test: composer refused before click', now: Date.now() });
-  assert.equal(released.status, 'drafting');
-  assert.notEqual(released.status, 'approved');
+  assert.equal(resolved.queueItem.status, 'drafting');
+  assert.equal(resolved.queueItem.approvedText, null);
+  assert.equal(store.getAutonomousReplyGrantState().budgetUsed, before);
+  assert.equal(confirmPublicationAttemptNotSent(claim.attempt.attemptId, proof).autonomousReplyBudgetRefunded, false);
+  assert.equal(store.getAutonomousReplyGrantState().budgetUsed, before);
 });
 
 // First listPages call is the pre-open snapshot, the second is taken after the click.

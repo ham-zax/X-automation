@@ -182,10 +182,16 @@ export function confirmPublicationAttemptNotSent(attemptId, {
       });
     const queueItem = queueForAttempt(attempt);
     const autonomous = attempt.authoritySnapshot?.type === 'autonomous_reply';
-    const saved = queueItem.status === 'publishing' || (autonomous && queueItem.status === 'approved' && !queueItem.humanApprovedAt)
+    const delegatedAct = attempt.authoritySnapshot?.type === 'delegated_act';
+    const isLatestAttempt = getLatestPublicationAttemptForQueueItem(attempt.queueItemId)?.attemptId === attempt.attemptId;
+    const claimStillPublishing = isLatestAttempt && queueItem.status === 'publishing'
+      && queueItem.pipeline === attempt.pipeline && !queueItem.outputTweetId && queueItem.publishedAt == null;
+    const returnToDraft = autonomous || delegatedAct;
+    const saved = claimStillPublishing || (isLatestAttempt && autonomous && queueItem.status === 'approved' && !queueItem.humanApprovedAt)
       ? saveQueueItem({
         ...queueItem,
-        status: autonomous ? 'drafting' : 'approved',
+        status: returnToDraft ? 'drafting' : 'approved',
+        ...(delegatedAct ? { humanApprovedAt: null, approvedText: null, approvalSnapshot: {} } : {}),
         publishStartedAt: null,
         publishError: autonomous ? null : String(reason),
       })
@@ -193,10 +199,20 @@ export function confirmPublicationAttemptNotSent(attemptId, {
 
     let autonomousReplyDecision = null;
     let autonomousReplyBudgetRefunded = false;
+    if (delegatedAct && attempt.pipeline === 'reply' && attempt.authoritySnapshot.replyBudgetReserved === true
+      && !alreadyConfirmed && claimStillPublishing && queueItem.humanApprovedAt == null
+      && queueItem.approvalSnapshot?.authority?.type === 'delegated_act'
+      && Number(queueItem.approvalSnapshot.authority.grantRevision) === Number(attempt.authoritySnapshot.grantRevision)) {
+      const grant = getAutonomousReplyGrantState();
+      const used = Number(grant?.budgetUsed);
+      if (grant && Number(grant.revision) === Number(attempt.authoritySnapshot.grantRevision)
+        && Number.isSafeInteger(used) && used > 0) {
+        saveAutonomousReplyGrantState({ ...grant, budgetUsed: used - 1 });
+        autonomousReplyBudgetRefunded = true;
+      }
+    }
     if (autonomous && Number.isInteger(Number(attempt.authoritySnapshot?.decisionId))) {
       const decision = getAutonomousReplyDecision(Number(attempt.authoritySnapshot.decisionId));
-      const latestAttempt = getLatestPublicationAttemptForQueueItem(attempt.queueItemId);
-      const isLatestAttempt = String(latestAttempt?.attemptId || '') === String(attempt.attemptId);
       const exactClaim = sameAutonomousReplyClaim(decision, attempt);
       const legacyBrokenRetry = legacyBrokenAutonomousRetry(decision, attempt, queueItem);
       const grant = getAutonomousReplyGrantState();
@@ -249,32 +265,40 @@ export function confirmPublicationAttemptNotSent(attemptId, {
 export function closePublicationAttemptUnresolved(attemptId, {
   reason,
   evidence,
+  executionEvidence,
+  outputTweetId,
+  outputUrl,
   now = Date.now(),
 } = {}) {
   if (!String(reason || '').trim()) throw new Error('closed_unresolved requires a concrete reason.');
   if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence) || Object.keys(evidence).length === 0) {
     throw new Error('closed_unresolved requires reconciliation evidence describing the exhausted recovery path.');
   }
-  const current = requireAttempt(attemptId);
-  const attempt = current.state === 'closed_unresolved'
-    ? appendPublicationAttemptReconciliationEvidence(attemptId, evidence, { now })
-    : transitionPublicationAttempt(attemptId, {
-      state: 'closed_unresolved',
-      reconciliationEvidence: evidence,
-      closureReason: reason,
-      lastError: reason,
-      now,
-    });
-  const queueItem = queueForAttempt(attempt);
-  const saved = queueItem.status === 'publishing'
-    ? saveQueueItem({
-      ...queueItem,
-      status: 'unresolved',
-      publishStartedAt: null,
-      publishError: String(reason),
-    })
-    : queueItem;
-  return { attempt, queueItem: saved };
+  return runStoreTransaction(() => {
+    const current = requireAttempt(attemptId);
+    const attempt = current.state === 'closed_unresolved'
+      ? appendPublicationAttemptReconciliationEvidence(attemptId, evidence, { now })
+      : transitionPublicationAttempt(attemptId, {
+        state: 'closed_unresolved',
+        reconciliationEvidence: evidence,
+        executionEvidence,
+        outputTweetId,
+        outputUrl,
+        closureReason: reason,
+        lastError: reason,
+        now,
+      });
+    const queueItem = queueForAttempt(attempt);
+    const saved = queueItem.status === 'publishing'
+      && getLatestPublicationAttemptForQueueItem(queueItem.id)?.attemptId === attempt.attemptId
+      ? saveQueueItem({
+        ...queueItem,
+        status: 'unresolved',
+        publishStartedAt: null,
+        publishError: String(reason),
+      }) : queueItem;
+    return { attempt, queueItem: saved };
+  });
 }
 
 export function confirmPublicationAttemptPublished(attemptId, {

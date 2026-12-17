@@ -7,7 +7,6 @@ import {
   GatePanel,
   Loading,
   Notice,
-  Pending,
   formatDateTime,
   fromDatetimeLocal,
   toDatetimeLocal,
@@ -84,7 +83,7 @@ function SchedulePanel({ item, schedule }: { item: QueueItemView; schedule: Sche
         <Badge tone={schedule.eligible ? 'success' : 'warning'}>{schedule.eligible ? (schedule.manualOnly ? 'Ready to repost' : 'Ready') : 'Not ready'}</Badge>
       </div>
       {schedule.manualOnly && (
-        <div className="mt-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">The web app does not click Repost itself. A running Growth Operator can atomically claim this approved source and execute the native Repost through the browser-agent lane, or you can repost manually and record completion here.</div>
+        <div className="mt-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">The web app does not repost for you. If you already reposted this exact source yourself, you can record completion here.</div>
       )}
       <form
         className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4"
@@ -141,11 +140,12 @@ function SchedulePanel({ item, schedule }: { item: QueueItemView; schedule: Sche
 
 function QueueCard({ item, compact = false }: { item: QueueItemView; compact?: boolean }) {
   const review = useQueueAction('review')
-  const approve = useQueueAction('approve')
+  const approve = useQueueAction<{ key: string; reviewRevision: string }>('approve')
   const completeRepost = useQueueAction('complete-repost')
   const discard = useQueueAction('discard')
 
   const mainFeedReview = item.status === 'needs_review' && ['original', 'quote', 'thread', 'repost'].includes(item.pipeline)
+  const reviewRevision = item.reviewRevision
   const canApprove = mainFeedReview && (item.pipeline === 'repost'
     ? item.growthFit.allowed
     : (item.draft != null && item.draft.qualityScore >= 40 && item.draft.gates?.passed === true && item.draft.growthPackaging?.ready === true))
@@ -196,7 +196,7 @@ function QueueCard({ item, compact = false }: { item: QueueItemView; compact?: b
     )
   }
 
-  const publicationState = item.publishStartedAt || item.publishedAt || item.publishError ? (
+  const publicationState = item.status === 'unresolved' || item.publishStartedAt || item.publishedAt || item.publishError ? (
     <div className="mt-2 text-xs text-slate-500">
       {item.status === 'unresolved'
         ? <span className="font-semibold text-amber-700">Outcome unresolved · duplicate fenced</span>
@@ -246,17 +246,8 @@ function QueueCard({ item, compact = false }: { item: QueueItemView; compact?: b
             {item.status === 'published' ? 'View text' : item.status === 'drafting' ? 'Continue draft' : 'Review draft'}
           </a>
         )}
-        {canApprove && item.pipeline !== 'repost' && (
-          approve.isPending && approve.variables?.key === item.candidateKey ? (
-            <Pending label="Approving…" />
-          ) : (
-            <button onClick={() => approve.mutate({ key: item.candidateKey })} className="action-button" data-variant="success">
-              Approve for publishing
-            </button>
-          )
-        )}
-        {canApprove && item.pipeline === 'repost' && (
-          <button onClick={() => approve.mutate({ key: item.candidateKey })} disabled={approve.isPending} className="action-button" data-variant="success">Approve repost</button>
+        {canApprove && item.pipeline === 'repost' && reviewRevision && (
+          <button onClick={() => approve.mutate({ key: item.candidateKey, reviewRevision })} disabled={approve.isPending} className="action-button" data-variant="success">Approve this exact repost source</button>
         )}
         {item.pipeline === 'repost' && item.status === 'approved' && (
           <button
@@ -396,7 +387,7 @@ export function Create() {
         right={<Badge tone={data.automation ? 'info' : 'neutral'}>Background auto-post {data.automation ? 'requested' : 'off'}</Badge>}
       />
 
-      <p className="text-sm text-slate-500">Background publication needs both an approved item and a supported transport. A running agent can use its separately authorized browser lane.</p>
+      <p className="text-sm text-slate-500">Background publication needs both an approved post and a verified official API account.</p>
 
       <div className="lifecycle-tabs">
       <SegmentedTabs

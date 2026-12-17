@@ -20,7 +20,7 @@ export function ConversationDetail({ candidateKey }: { candidateKey: string }) {
   const { data, isLoading, error, refetch } = useConversationDetail(candidateKey)
   const draftAction = useConversationAction('draft', candidateKey)
   const reviewAction = useConversationAction('review', candidateKey)
-  const approveAction = useConversationAction('approve', candidateKey)
+  const approveAction = useConversationAction<{ reviewRevision: string }>('approve', candidateKey)
   const resolveAction = useConversationAction('resolve', candidateKey)
   const quoteAction = useConversationAction('quote', candidateKey)
 
@@ -37,8 +37,9 @@ export function ConversationDetail({ candidateKey }: { candidateKey: string }) {
   }
 
   const editor = data.editor
+  const reviewRevision = editor?.reviewRevision
   const canApproveReply = data.flags.canApproveReply
-  const approvedForBrowser = data.flags.approved && !data.health.constrained
+  const approvedReply = data.flags.approved && !data.health.constrained
   const actionError =
     (draftAction.isError && draftAction.error.message)
     || (reviewAction.isError && reviewAction.error.message)
@@ -165,6 +166,9 @@ export function ConversationDetail({ candidateKey }: { candidateKey: string }) {
 
           <div className="mt-6 space-y-3 border-t border-slate-100 pt-5">
           {editorBlocked && <Notice tone="warning" title="Save changes before review">Finish saving the editor changes before checking readiness or approving the saved text.</Notice>}
+            {editor.flags.replyApprovalNeedsReview && (
+              <Notice tone="warning" title="Review this reply again">The previous approval does not match the current text and target. Check readiness to review it again.</Notice>
+            )}
             {editor.flags.canReview && (
               <div>
                 <button
@@ -178,30 +182,28 @@ export function ConversationDetail({ candidateKey }: { candidateKey: string }) {
               </div>
             )}
 
-            {canApproveReply && (
+            {canApproveReply && reviewRevision && (
               <div className="operator-surface p-4" data-tone="success">
                 {approvePending ? (
                   <Pending label="Approving the exact reply…" />
                 ) : (
                   <button
                     disabled={editorBlocked || reviewAction.isPending}
-                  onClick={() => approveAction.mutate({})}
+                    onClick={() => approveAction.mutate({ reviewRevision })}
                     className="action-button" data-variant="success"
                   >
                     Approve exact reply
                   </button>
                 )}
                 <div className="mt-1 text-xs text-emerald-900">
-                  This freezes the exact reply for the browser-agent lane. The web server does not click X; the persistent Growth Operator must inspect the target, claim this exact reply, send once, and verify the parent/text before reconciliation.
+                  This records the exact text and reply target you reviewed. It does not send anything.
                 </div>
               </div>
             )}
 
-            {approvedForBrowser && (
-              <Notice tone="success" title="Approved for browser execution"><span className="text-xs">The exact text is frozen. A persistent Growth Operator can now inspect the live target and atomically claim it with <code>browser-reply-claim</code> immediately before the X action.</span></Notice>
+            {approvedReply && (
+              <Notice tone="success" title="Approved, not sent">The exact reply and target are recorded. The approval did not send anything to X.</Notice>
             )}
-
-            {approveAction.isSuccess && <Notice tone="success" title="Reply approved">It is ready for the browser-agent execution lane; no X mutation happened in the web server.</Notice>}
           </div>
         </section>
       ) : draftAction.isPending ? (

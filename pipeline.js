@@ -34,6 +34,7 @@ import {
   getPreferenceProfile,
   getPerformanceSnapshot,
   getQueueItemByCandidate,
+  getQueueReviewRevision,
   getRelationshipProfile,
   hasCandidateAction,
   invalidateQueueApproval,
@@ -860,13 +861,16 @@ export function requestQueueReview(key) {
     const candidate = requireCandidate(key);
     let queueItem = getQueueItemByCandidate(key);
     if (!queueItem) throw new DomainValidationError(`Queue item not found: ${key}`);
+    if (['publishing', 'unresolved', 'published'].includes(queueItem.status) || queueItem.publishedAt || queueItem.outputTweetId) {
+      throw new DomainValidationError('Publishing, unresolved, or published work cannot return to review.');
+    }
 
     if (queueItem.status === 'approved') {
       invalidateQueueApproval(key, { actor: 'system', reason: 'review requested after approval' });
       queueItem = getQueueItemByCandidate(key);
     }
     if (queueItem.pipeline === 'repost') {
-      return saveQueueItem({ candidateKey: key, status: 'needs_review' });
+      return { queueItem: saveQueueItem({ candidateKey: key, status: 'needs_review' }), draft: null, analysis: null };
     }
     if (!TEXT_PIPELINES.has(queueItem.pipeline)) throw new DomainValidationError(`Pipeline ${queueItem.pipeline} cannot request content review.`);
 
@@ -882,44 +886,51 @@ export function requestQueueReview(key) {
   });
 }
 
-export function approveQueueItem(key) {
+function requireReviewedRevision(queueItem, draft, candidate, reviewRevision) {
+  const currentRevision = getQueueReviewRevision(queueItem, draft, candidate);
+  if (!currentRevision || typeof reviewRevision !== 'string' || reviewRevision !== currentRevision) {
+    throw Object.assign(new DomainValidationError('The version awaiting approval changed. Reload and review it before approving.'), {
+      code: 'APPROVAL_CONFLICT', status: 409,
+    });
+  }
+}
+
+export function approveQueueItem(key, { reviewRevision } = {}) {
+  return runStoreTransaction(() => approveReviewedMainFeed(key, reviewRevision));
+}
+
+function approveReviewedMainFeed(key, reviewRevision) {
   const candidate = requireCandidate(key);
   const queueItem = getQueueItemByCandidate(key);
   if (!queueItem) throw new DomainValidationError(`Queue item not found: ${key}`);
   if (!MAIN_FEED_PIPELINES.has(queueItem.pipeline)) throw new DomainValidationError(`Pipeline ${queueItem.pipeline} is not a main-feed approval route.`);
-  if (queueItem.status !== 'needs_review') throw new DomainValidationError('Queue item must be in needs_review before approval.');
-
-  let draft = null;
+  let draft = queueItem.pipeline === 'repost' ? null : getDraftByCandidate(key);
+  requireReviewedRevision(queueItem, draft, candidate, reviewRevision);
   let analysis = null;
   if (queueItem.pipeline === 'repost') {
     const growthFit = assessStrategicRelevance(candidate, { humanOverride: queueItem.relevance?.humanOverride || null });
     if (growthFit.state === 'unknown') throw new DomainValidationError('Growth fit needs a current classification before repost approval.');
     if (!growthFit.allowed) throw new DomainValidationError('This repost is outside the configured technical scope. Choose “Use this opportunity anyway” and provide a reason before approval.');
   } else {
-    draft = getDraftByCandidate(key);
-    if (!draft) throw new DomainValidationError(`Draft required for ${queueItem.pipeline}.`);
     requireCurrentStrategyDecision(queueItem, draft);
     analysis = scoreDraft(draft, candidate, contentGateContext(key, queueItem.pipeline, { requireContentReview: false }));
-    draft = saveDraft({ ...draft, gates: analysis.gates, qualityScore: analysis.score, status: 'draft' });
     if (!analysis.publishable) {
       const firstFailure = analysis.gates?.failures?.[0] || analysis.growthPackaging?.blockers?.[0];
       const detail = firstFailure ? ` ${firstFailure.code}: ${firstFailure.message}` : '';
       throw new DomainValidationError(`Draft is not approval-ready. Writing quality is ${analysis.score}/50.${detail}`);
     }
-    draft = saveDraft({ ...draft, status: 'ready' });
+    draft = saveDraft({ ...draft, gates: analysis.gates, qualityScore: analysis.score, status: 'ready' });
   }
 
-  const captured = runStoreTransaction(() => {
-    saveQueueItem({
-      candidateKey: key,
-      status: 'approved',
-      draftId: draft?.id ?? null,
-      humanApprovedAt: Date.now(),
-      publishStartedAt: null,
-      publishError: null,
-    });
-    return captureQueueApproval(key, { actor: 'human', reason: 'approved' });
+  saveQueueItem({
+    candidateKey: key,
+    status: 'approved',
+    draftId: draft?.id ?? null,
+    humanApprovedAt: Date.now(),
+    publishStartedAt: null,
+    publishError: null,
   });
+  const captured = captureQueueApproval(key, { actor: 'human', reason: 'approved' });
   return {
     queueItem: captured.queueItem,
     draft,
@@ -1011,37 +1022,40 @@ export function approveQueueItemAsMissionAgent(key, { grantRevision, verificatio
   };
 }
 
-export function approveEngagementQueueItem(key, { actor = 'human' } = {}) {
+export function approveEngagementQueueItem(key, { actor = 'human', reviewRevision } = {}) {
   if (actor !== 'human') throw new DomainValidationError('Engagement approval requires an explicit human action.');
+  return runStoreTransaction(() => approveReviewedEngagement(key, reviewRevision));
+}
+
+function approveReviewedEngagement(key, reviewRevision) {
   const candidate = requireCandidate(key);
   const queueItem = getQueueItemByCandidate(key);
   if (!queueItem || queueItem.lane !== 'engagement' || queueItem.pipeline !== 'reply') {
     throw new DomainValidationError(`Engagement reply not found: ${key}`);
   }
-  if (queueItem.status !== 'needs_review') throw new DomainValidationError('Engagement reply must be in needs_review before approval.');
-
   const draft = getDraftByCandidate(key);
-  if (!draft) throw new DomainValidationError('A reply draft is required before approval.');
+  requireReviewedRevision(queueItem, draft, candidate, reviewRevision);
+  if (!String(queueItem.targetTweetId || '').trim()) throw new DomainValidationError('Engagement reply is missing its exact target.');
+  if (getAccountHealthSummary().health.state === 'constrained') {
+    throw new DomainValidationError('Reply approval is blocked by constrained Account Health.');
+  }
   const analysis = scoreDraft(draft, candidate, contentGateContext(key, 'reply'));
-  const checkedDraft = saveDraft({ ...draft, gates: analysis.gates, qualityScore: analysis.score, status: 'draft' });
   if (!analysis.publishable) {
     const firstFailure = analysis.gates?.failures?.[0] || analysis.growthPackaging?.blockers?.[0];
     const detail = firstFailure ? ` ${firstFailure.code}: ${firstFailure.message}` : '';
     throw new DomainValidationError(`Reply is not approval-ready. Writing quality is ${analysis.score}/50.${detail}`);
   }
-  const approvedText = String(checkedDraft.body || '');
+  const approvedText = String(draft.body || '');
   if (!approvedText.trim()) throw new DomainValidationError('Approved reply text cannot be empty.');
-  const readyDraft = saveDraft({ ...checkedDraft, status: 'ready' });
-  const captured = runStoreTransaction(() => {
-    saveQueueItem({
-      candidateKey: key,
-      status: 'approved',
-      draftId: readyDraft.id,
-      humanApprovedAt: Date.now(),
-      approvedText,
-    });
-    return captureQueueApproval(key, { actor, reason: 'approved' });
+  const readyDraft = saveDraft({ ...draft, gates: analysis.gates, qualityScore: analysis.score, status: 'ready' });
+  saveQueueItem({
+    candidateKey: key,
+    status: 'approved',
+    draftId: readyDraft.id,
+    humanApprovedAt: Date.now(),
+    approvedText,
   });
+  const captured = captureQueueApproval(key, { actor: 'human', reason: 'approved' });
   return {
     queueItem: captured.queueItem,
     draft: readyDraft,

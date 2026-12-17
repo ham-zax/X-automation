@@ -130,7 +130,7 @@ test('snapshot backfills attempts and Snowflakes, then closes each due window on
   const legacy = seedAttempt('900000', publishedAt, { pipeline: 'reply' });
   store.saveQueueItem({ ...legacy, status: 'published', outputTweetId: '900000', lane: 'engagement' });
   const post = { id, views: 42, likes: 2, replies: 1, reposts: 3, profileVisits: 4, newFollows: 1 };
-  store.recordPerformanceSnapshot({ posts: [post, { id: snowflakeOnly }, { id: future }, { id: '900000', views: 9 }],
+  store.recordPerformanceSnapshot({ posts: [post, { id: snowflakeOnly }, { id: future }, { id: '900000', views: 9, likes: 0, replies: 0, reposts: 0 }],
     capturedAt: NOW, metricSource: 'account_analytics' });
   const ledger = new Map(store.getPerformanceSnapshot().posts.map((row) => [row.tweet_id, row]));
   assert.equal(ledger.get(id).published_at, publishedAt);
