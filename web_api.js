@@ -98,6 +98,8 @@ import {
   getCurrentPersonaStances,
   getQueueItem,
   getQueueItemByCandidate,
+  getQueueReviewRevision,
+  hasCurrentHumanReplyApproval,
   getRelationshipProfile,
   getAudienceSummary,
   getAccountHealthSummary,
@@ -163,6 +165,7 @@ import {
 } from './writing_strategy.js';
 import { getWritingStrategyFeedbackReadModel, getWritingStrategyOutcomeSummary } from './strategy_outcomes.js';
 import { getOperatorReadiness } from './operator_readiness.js';
+import { getXApiMainFeedCapability } from './x_api_publish.js';
 
 const AUTO_POST = String(process.env.AUTO_POST || 'false').toLowerCase() === 'true';
 const ACCOUNT = process.env.X_ACCOUNT || 'ham_zax';
@@ -1141,6 +1144,7 @@ function formatQueueItem(queueItem) {
     status: queueItem.status,
     statusLabel: queueStatusLabel(queueItem),
     lane: queueItem.lane,
+    reviewRevision: queueItem.pipeline === 'repost' ? getQueueReviewRevision(queueItem, null, candidate) : null,
     targetUsername: queueItem.targetUsername || null,
     behavior: queueItem.behavior || null,
     personaModelVersion: queueItem.behavior?.personaModelVersion || draft?.editor?.personaModelVersion || '',
@@ -1196,7 +1200,17 @@ function draftEditorPayload(draftId) {
   const health = getAccountHealthSummary();
   const engagementConstrained = engagementReply && health.health.state === 'constrained';
   const gatesPassed = analysis.gates?.passed === true;
-  const readOnly = draft.status === 'published' || queueItem?.status === 'published' || Boolean(queueItem?.publishedAt || queueItem?.outputTweetId);
+  const readOnly = draft.status === 'published' || ['publishing', 'published', 'unresolved'].includes(queueItem?.status) || Boolean(queueItem?.publishedAt || queueItem?.outputTweetId);
+  const reviewRevision = readOnly ? null : getQueueReviewRevision(queueItem, draft, candidate);
+  const isApprovedReply = engagementReply && queueItem?.status === 'approved' && Boolean(queueItem.humanApprovedAt);
+  const hasApprovedReply = isApprovedReply && hasCurrentHumanReplyApproval(queueItem, draft);
+  const backgroundPublication = MAIN_FEED_PIPELINES.has(queueItem?.pipeline)
+    ? !AUTO_POST
+      ? 'off'
+      : getXApiMainFeedCapability({
+        pipeline: queueItem.pipeline, threadParts: draft.threadParts, media: draft.editor?.media, candidate,
+      }).supported ? 'configured' : 'unavailable'
+    : null;
   let schedule = null;
   if (queueItem?.status === 'approved' && ['main', 'main_feed'].includes(queueItem.lane) && SCHEDULABLE_MAIN_FEED_PIPELINES.has(queueItem.pipeline)) {
     const item = getMainFeedScheduleItem(queueItem.candidateKey);
@@ -1234,6 +1248,8 @@ function draftEditorPayload(draftId) {
     },
     pipeline,
     pipelineLabel: label(PIPELINE_LABELS, pipeline),
+    reviewRevision,
+    backgroundPublication,
     queueItem: formatQueueItem(queueItem),
     growthFit,
     analysis: {
@@ -1247,10 +1263,12 @@ function draftEditorPayload(draftId) {
       engagementReply,
       engagementConstrained,
       readOnly,
-      canReview: !readOnly && CONTENT_PIPELINES.has(pipeline) && ['drafting', 'needs_review'].includes(queueItem?.status),
-      canApprove: queueItem?.status === 'needs_review' && MAIN_FEED_PIPELINES.has(pipeline) && analysis.score >= 40 && gatesPassed && analysis.growthPackaging?.ready === true,
-      canApproveReply: engagementReply && !engagementConstrained && queueItem?.status === 'needs_review' && analysis.score >= 40 && gatesPassed && analysis.growthPackaging?.ready === true,
-      approvedReplyReadyForBrowser: engagementReply && !engagementConstrained && queueItem?.status === 'approved' && Boolean(queueItem.humanApprovedAt) && Boolean(queueItem.approvedText),
+      canReview: !readOnly && CONTENT_PIPELINES.has(pipeline)
+        && (['drafting', 'needs_review'].includes(queueItem?.status) || isApprovedReply && !hasApprovedReply),
+      canApprove: Boolean(reviewRevision) && MAIN_FEED_PIPELINES.has(pipeline) && analysis.score >= 40 && gatesPassed && analysis.growthPackaging?.ready === true,
+      canApproveReply: Boolean(reviewRevision) && engagementReply && !engagementConstrained && analysis.score >= 40 && gatesPassed && analysis.growthPackaging?.ready === true,
+      approvedReplyReadyForBrowser: hasApprovedReply && !engagementConstrained,
+      replyApprovalNeedsReview: isApprovedReply && !hasApprovedReply,
       approvedMainFeed: !engagementReply && queueItem?.status === 'approved' && Boolean(queueItem.humanApprovedAt),
     },
     relationship: relationship
@@ -1319,9 +1337,9 @@ function formatConversationDetail(key) {
     },
     autonomousDecision: queueItem.targetTweetId ? getAutonomousReplyDecisionForTarget(queueItem.targetTweetId) : null,
     flags: {
-      canReview: Boolean(draft) && ['drafting', 'needs_review', 'failed'].includes(queueItem.status),
+      canReview: Boolean(payload?.flags?.canReview) || Boolean(draft) && queueItem.status === 'failed',
       canApproveReply: Boolean(payload?.flags?.canApproveReply),
-      approved: !constrained && queueItem.status === 'approved' && Boolean(queueItem.humanApprovedAt) && Boolean(queueItem.approvedText),
+      approved: Boolean(payload?.flags?.approvedReplyReadyForBrowser),
     },
   };
 }
@@ -2629,19 +2647,18 @@ export async function handleApi(req, res, requestUrl) {
 
       if (action === 'approve') {
         requireEngagementSendAllowed();
-        const approved = approveEngagementQueueItem(key, { actor: 'human' });
+        const approved = approveEngagementQueueItem(key, { actor: 'human', reviewRevision: payload.reviewRevision });
         return sendSuccess({
           queueItem: formatQueueItem(approved.queueItem),
           draft: formatDraft(approved.draft),
           approved: true,
           sent: false,
-          browserExecutionRequired: true,
-          nextStep: 'The web server does not own the X browser. A persistent Growth Operator should inspect the live target, call browser-reply-claim, execute the exact approved reply once through browser-fast, verify parent/text, then reconcile with record-action.',
+          nextStep: 'This approval records the exact draft and target without sending anything. Review the target before taking any separate action.',
         });
       }
 
       if (action === 'approve-send' || action === 'send') {
-        throw validationError(`Conversation action ${action} is retired. The web server does not mutate X; approve the exact reply with /approve, then use the persistent Growth Operator browser-reply-claim lane.`);
+        throw validationError(`Conversation action ${action} is retired. Approval records the exact reply and target without sending anything.`);
       }
 
       if (action === 'resolve') {
@@ -2661,7 +2678,9 @@ export async function handleApi(req, res, requestUrl) {
     }
 
     if (method === 'GET' && segments.length === 1 && segments[0] === 'create') {
-      const items = listQueueItems({ lane: 'main', limit: 250 });
+      const recentItems = listQueueItems({ lane: 'main', limit: 250 });
+      const unresolvedItems = ['main', 'main_feed'].flatMap((lane) => listQueueItems({ lane, status: 'unresolved', limit: 250 }));
+      const items = [...new Map([...recentItems, ...unresolvedItems].map((item) => [item.id, item])).values()];
       const context = schedulerContext();
       const groups = [
         { id: 'ideas', title: 'Sources to decide', note: 'Choose a drafting route, research further, pause, or skip.', statuses: ['triage'] },
@@ -2671,6 +2690,7 @@ export async function handleApi(req, res, requestUrl) {
         { id: 'needsReview', title: 'Needs review', note: 'Required review confirmations or your approval decision are still pending.', statuses: ['needs_review'] },
         { id: 'approved', title: 'Approved', note: 'Approved posts await publication; approved reposts await your manual repost.', statuses: ['approved'] },
         { id: 'publishing', title: 'Publishing', note: 'A publish action is currently in progress.', statuses: ['publishing'] },
+        { id: 'unresolved', title: 'Publication outcome unknown', note: 'Inspect the original outcome before taking any further action. Do not retry an uncertain send.', statuses: ['unresolved'] },
         { id: 'failed', title: 'Publish failed', note: 'A publishing attempt failed and requires your decision.', statuses: ['failed'] },
         { id: 'published', title: 'Published', note: 'Completed main-feed work retained for context.', statuses: ['published'] },
       ];
@@ -2895,7 +2915,7 @@ export async function handleApi(req, res, requestUrl) {
       }
 
       if (action === 'approve') {
-        const result = approveQueueItem(key);
+        const result = approveQueueItem(key, { reviewRevision: payload.reviewRevision });
         return sendSuccess({ queueItem: formatQueueItem(result.queueItem), draft: formatDraft(result.draft) });
       }
 
@@ -3202,12 +3222,13 @@ export async function handleApi(req, res, requestUrl) {
     if (err instanceof SyntaxError) {
       return sendJson(400, { state: 'error', code: 'BAD_REQUEST', message: 'Invalid JSON body.' });
     }
-    const actionable = ['WEB_VALIDATION', 'NOT_FOUND_ERROR', 'DOMAIN_VALIDATION', 'DRAFT_CONFLICT'].includes(err?.code);
+    const conflict = ['DRAFT_CONFLICT', 'APPROVAL_CONFLICT'].includes(err?.code);
+    const actionable = conflict || ['WEB_VALIDATION', 'NOT_FOUND_ERROR', 'DOMAIN_VALIDATION'].includes(err?.code);
     if (!actionable) logWebError(err, req);
-    const status = err?.code === 'NOT_FOUND_ERROR' ? 404 : err?.code === 'DRAFT_CONFLICT' ? 409 : actionable ? (err.status === 409 ? 409 : 400) : 500;
+    const status = err?.code === 'NOT_FOUND_ERROR' ? 404 : conflict ? 409 : actionable ? (err.status === 409 ? 409 : 400) : 500;
     return sendJson(status, {
       state: 'error',
-      code: err?.code === 'DRAFT_CONFLICT' ? 'DRAFT_CONFLICT' : actionable ? 'ACTION_REJECTED' : 'INTERNAL_ERROR',
+      code: conflict ? err.code : actionable ? 'ACTION_REJECTED' : 'INTERNAL_ERROR',
       message: actionable ? err.message : 'Request failed; inspect server diagnostics using the request ID.',
       requestId: req.webRequestId,
     });

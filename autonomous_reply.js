@@ -133,6 +133,10 @@ export function getAutonomousReplyRuntime() {
 
 export function configureAutonomousReplyGrant(input = {}, { actor = 'human' } = {}) {
   if (actor !== 'human') throw new DomainValidationError('Autonomous reply configuration requires an explicit human action.');
+  return runStoreTransaction(() => configureReplyGrantInTransaction(input));
+}
+
+function configureReplyGrantInTransaction(input) {
   const current = getAutonomousReplyGrant();
   const refreshMinutes = input.refreshMinutes === undefined ? current.refreshMinutes : Number(input.refreshMinutes);
   if (!Number.isInteger(refreshMinutes) || refreshMinutes < AUTONOMOUS_REPLY_MIN_REFRESH_MINUTES) {
@@ -162,6 +166,10 @@ export function configureAutonomousReplyGrant(input = {}, { actor = 'human' } = 
 
 function transitionGrant(action, { actor = 'human' } = {}) {
   if (actor !== 'human') throw new DomainValidationError('Autonomous reply Start/Pause/Stop requires an explicit human action.');
+  return runStoreTransaction(() => transitionReplyGrantInTransaction(action));
+}
+
+function transitionReplyGrantInTransaction(action) {
   const current = getAutonomousReplyGrant();
   const now = Date.now();
   if (action === 'start') {

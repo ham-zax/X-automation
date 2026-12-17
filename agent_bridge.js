@@ -89,7 +89,6 @@ import {
   acceptLearnedRule,
   assignExperimentVariant,
   candidateKey,
-  claimActPublication,
   claimAutonomousReplyDecision,
   claimQueueItemForPublication,
   createExperiment,
@@ -161,7 +160,6 @@ import {
   listRecentPublishedContent,
   listRecentPublishedReplies,
   markQueuePublished,
-  releaseActQueueItemAfterNotSent,
   listResearchEvidence,
   listRelationshipEvents,
   listRelationshipProfiles,
@@ -1851,6 +1849,9 @@ async function main() {
     if (!attemptId) throw new Error('publication-attempt-send-start requires attemptId.');
     const attempt = getPublicationAttempt(attemptId);
     if (!attempt) throw new Error(`Publication attempt not found: ${attemptId}`);
+    if (attempt.transport === 'x_api_v2' || attempt.authoritySnapshot?.type === 'delegated_act') {
+      throw new Error('This attempt cannot start from the browser bridge. Direct browser publication is disabled, and the official API records its own send boundary.');
+    }
     const sendStartedAt = Date.now();
     if (attempt.runId) {
       const claimedSessionId = String(attempt.claimHolder || '').trim();
@@ -1899,6 +1900,9 @@ async function main() {
     if (!attemptId) throw new Error('publication-attempt-resolve requires attemptId.');
     const state = String(payload.state || '').trim();
     if (state === 'confirmed_not_sent') {
+      if (getPublicationAttempt(attemptId)?.transport === 'x_api_v2') {
+        throw new Error('Only the official transport may classify the request as definitively rejected. Keep an unknown result fenced.');
+      }
       result(confirmPublicationAttemptNotSent(attemptId, {
         reason: payload.reason,
         evidence: payload.evidence,
@@ -1956,8 +1960,7 @@ async function main() {
   }
 
   if (command === 'act-target-status') {
-    // Read-only advisory preflight. The atomic claimActPublication fence remains
-    // the final authority even if another operator sends after this check.
+    // Read-only history for previously tracked targets; never authorize a send.
     const actModule = await import('./act.js');
     const targetTweetId = String(payload.targetTweetId || actModule.extractTweetIdFromUrl(payload.targetUrl || '')).trim();
     if (!/^\d{5,25}$/.test(targetTweetId)) {
@@ -1970,13 +1973,13 @@ async function main() {
       || item.publishedAt != null || Boolean(item.outputTweetId));
     result({
       targetTweetId,
-      eligibleForAttempt: !blockingAttempt && !terminalQueue,
-      reason: blockingAttempt ? 'target_attempt_fenced' : terminalQueue ? 'candidate_terminal' : 'no_known_fence',
+      eligibleForAttempt: false,
+      reason: blockingAttempt ? 'target_attempt_fenced' : terminalQueue ? 'candidate_terminal' : 'direct_browser_publication_disabled',
       existing: blockingAttempt ? {
         attemptId: blockingAttempt.attemptId, state: blockingAttempt.state,
       } : terminalQueue ? { queueItemId: item.id, state: item.status } : null,
       advisory: true,
-      executionRule: 'Recheck the exact observed target and use act for the final atomic claim. Never re-send an existing or unresolved target.',
+      executionRule: 'Direct browser publication is disabled. Never repeat an unresolved public action.',
     });
     return;
   }
@@ -1993,144 +1996,7 @@ async function main() {
   }
 
   if (command === 'act') {
-    const actModule = await import('./act.js');
-    const validated = actModule.validateActInput(payload);
-    if (payload.runId) {
-      requireGrowthRunLease(payload.runId, payload.sessionId || '', Date.now());
-    }
-    let selectedWriter = null;
-    if (['reply', 'quote'].includes(validated.action) && (process.env.X_GROWTH_REPLY_WRITER_MODE || 'profile') === 'profile') {
-      selectedWriter = (await import('./store.js')).requireActWriterSelection({ ...payload, ...validated,
-        behavior: payload.behavior || payload.editorial?.behavior, personaVersion: getPersonaModelSummary().version });
-    }
-    const card = selectedWriter ? { ...payload.card, sourceText: getCandidate(selectedWriter.draft.candidateKey)?.text || '' }
-      : payload.card && typeof payload.card === 'object' ? payload.card : {};
-    const author = String(card.author || payload.targetUsername ||
-      (String(validated.targetUrl || '').match(/^https:\/\/x\.com\/([A-Za-z0-9_]+)\/status\//) || [])[1] || '').replace(/^@/, '');
-    const observation = actModule.validateActObservation(payload.observation, {
-      targetUsername: author,
-      now: Date.now(),
-    });
-    const topicBrief = payload.topicBrief == null
-      ? null
-      : await (await import('./topic_research.js')).resolveTopicBriefCitation(payload.topicBrief);
-    if (validated.action === 'quote') {
-      const social = await import('./social_engagement.js');
-      const sourceUrl = validated.targetUrl
-        || (validated.text.match(/https:\/\/x\.com\/[A-Za-z0-9_]+\/status\/\d+/i) || [])[0] || '';
-      const sourceAuthor = author || (sourceUrl.match(/^https:\/\/x\.com\/([A-Za-z0-9_]+)\/status\//i) || [])[1] || '';
-      if (!sourceUrl || !sourceAuthor) throw new Error('Quote needs a matching exact source status URL for repost/quote duplicate fencing.');
-      const competing = social.socialStatus({action:'repost',username:sourceAuthor,targetUrl:sourceUrl});
-      if (competing.existing && competing.existing.state !== 'confirmed_not_applied') {
-        throw new Error('Quote blocked: a prior Repost attempt for this source is confirmed or unresolved. Choose one distribution path.');
-      }
-    }
-    const sourceText = String(card.sourceText || '');
-    const rewrite = actModule.checkAttributionNeedsRewrite(validated.text, { action: validated.action, sourceText });
-    if (rewrite) {
-      result({ status: 'needs_rewrite', ...rewrite, action: validated.action });
-      return;
-    }
-    if (sourceText && actModule.isNearCopy(validated.text, sourceText)) {
-      throw new Error('act blocked: text is a near-copy of the source post it responds to.');
-    }
-    const recentMain = listRecentPublishedContent({ limit: 200 }).map((item) => item?.text || item?.body || '');
-    const recentReplies = listRecentPublishedReplies({ limit: 200 }).map((item) => item?.text || item?.outputText || '');
-    for (const existing of [...recentMain, ...recentReplies]) {
-      if (existing && actModule.isNearCopy(validated.text, existing)) {
-        throw new Error('act blocked: duplicate/near-copy of recently published text.');
-      }
-    }
-    const intentUrl = actModule.buildIntentUrl(validated);
-    const claim = claimActPublication({
-      action: validated.action,
-      text: validated.text,
-      targetTweetId: validated.targetTweetId,
-      targetUrl: validated.targetUrl,
-      targetUsername: author,
-      candidateKey: selectedWriter?.draft.candidateKey || validated.candidateKey || card.cardId || null,
-      editorial: selectedWriter ? { ...payload.editorial, behavior: selectedWriter.draft.editor.behavior } : payload.editorial || null,
-      runId: payload.runId || null,
-      claimHolder: String(payload.sessionId || 'act_bridge'),
-      writerSelection: { draftId: payload.draftId, writerInvocationId: payload.writerInvocationId, personaVersion: getPersonaModelSummary().version },
-      modelProvenance: ['reply', 'quote'].includes(validated.action)
-        ? (await import('./act_reply_writer.js')).replyModelProvenance({ ...payload, ...validated, candidateKey: selectedWriter?.draft.candidateKey || validated.candidateKey }) : null,
-    });
-    const drive = await actModule.driveBrowserSend({
-      intentUrl,
-      expectedText: validated.text,
-      action: validated.action,
-      targetAuthor: author,
-      targetSnippet: sourceText,
-      targetTweetId: validated.targetTweetId,
-    }, {
-      beforeClick: (evidence) => {
-        markPublicationAttemptSendStarted(claim.attempt.attemptId, {
-          preSendEvidence: { ...claim.attempt.preSendEvidence, ...evidence, intentUrl, transport: 'browser_agent' },
-        });
-      },
-    });
-    const now = Date.now();
-    const ownHandle = String(process.env.X_ACCOUNT || 'ham_zax').replace(/^@/, '');
-    const outputTweetId = String(drive.evidence?.outputTweetId || '').trim();
-    if (drive.outcome === 'published' && /^\d{5,25}$/.test(outputTweetId)) {
-      const outputUrl = drive.evidence?.outputUrl || `https://x.com/${ownHandle}/status/${outputTweetId}`;
-      const published = confirmPublicationAttemptPublished(claim.attempt.attemptId, {
-        outputTweetId,
-        outputUrl,
-        evidence: { ...drive.evidence, intentUrl, action: validated.action, targetTweetId: validated.targetTweetId, confirmedBy: drive.reason },
-        executionEvidence: { transport: 'browser_agent', intentUrl, runId: payload.runId || null },
-        now,
-      });
-      markQueuePublished(claim.queueItem.id, outputTweetId, outputUrl, { publishedAt: now });
-      const actionName = validated.action === 'reply' ? 'reply' : validated.action === 'quote' ? 'quote' : 'direct';
-      const recorded = recordCandidateAction({
-        candidateKey: claim.candidate.key,
-        action: actionName,
-        outputTweetId,
-        outputUrl,
-        commentary: validated.text,
-        createdAt: now,
-      });
-      let relationshipEvent = null;
-      if ((validated.action === 'reply' || validated.action === 'quote') && author) {
-        relationshipEvent = recordRelationshipEvent({
-          username: author,
-          eventType: validated.action === 'reply' ? 'our_reply' : 'our_quote',
-          candidateKey: claim.candidate.key,
-          sourceTweetId: validated.targetTweetId || null,
-          ourTweetId: outputTweetId,
-          occurredAt: now,
-          metadata: actModule.buildActRelationshipMetadata({
-            action: validated.action,
-            queueItem: claim.queueItem,
-            observation,
-            attemptId: published.attemptId,
-            outputUrl,
-            topicBrief,
-          }),
-        });
-      }
-      result({ status: 'confirmed_published', attempt: published, recorded, relationshipEvent, outputUrl });
-      return;
-    }
-    if (drive.outcome === 'not_sent') {
-      const resolved = confirmPublicationAttemptNotSent(claim.attempt.attemptId, {
-        reason: String(drive.reason || 'browser proved the mutation was never dispatched'),
-        evidence: { ...drive.evidence, sendBoundaryCrossed: false, intentUrl },
-        now,
-      });
-      releaseActQueueItemAfterNotSent(claim.queueItem.id, { reason: drive.reason, now });
-      result({ status: 'confirmed_not_sent', attempt: resolved.attempt, reason: drive.reason });
-      return;
-    }
-    const unresolved = closePublicationAttemptUnresolved(claim.attempt.attemptId, {
-      reason: String(drive.reason || 'no confirmatory evidence; recovery exhausted without retry'),
-      evidence: { ...drive.evidence, intentUrl },
-      now,
-    });
-    result({ status: 'closed_unresolved', attempt: unresolved.attempt, reason: drive.reason });
-    return;
+    throw new Error('Direct browser publication is disabled. Review the draft and resolve any prior uncertain action before taking action yourself.');
   }
 
   if (command === 'browser-publish-claim') {

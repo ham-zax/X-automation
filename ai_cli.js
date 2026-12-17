@@ -7,6 +7,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { createOpencode } from '@opencode-ai/sdk/v2';
+import { createCliOutputCollector } from './ai_cli_output.js';
 
 const OPENCODE_HOME_BIN = path.join(homedir(), '.opencode', 'bin');
 const OPENCODE_HOME_COMMAND = path.join(OPENCODE_HOME_BIN, 'opencode');
@@ -168,9 +169,7 @@ export function runProcess(command, args, { input = null, timeoutMs = 15_000, ma
       cwd,
       detached: process.platform !== 'win32',
     });
-    let stdout = '';
-    let stderr = '';
-    let outputBytes = 0;
+    const output = createCliOutputCollector(maxOutputChars);
     let settled = false;
     let terminationError = null;
     let killTimer = null;
@@ -194,16 +193,11 @@ export function runProcess(command, args, { input = null, timeoutMs = 15_000, ma
     const timer = setTimeout(() => {
       terminate(new AiCliError('timeout', 'AI runtime request timed out.', { fallbackEligible: true }));
     }, Math.max(1, Math.min(timeoutMs, (invocationDeadline.getStore() || Infinity) - Date.now())));
-    child.stdout.on('data', (chunk) => {
-      outputBytes += chunk.length;
-      if (outputBytes > maxOutputChars) { terminate(new AiCliError('response_limit', 'AI runtime output exceeds deployment limit.')); return; }
-      stdout += String(chunk);
-    });
-    child.stderr.on('data', (chunk) => {
-      outputBytes += chunk.length;
-      if (outputBytes > maxOutputChars) { terminate(new AiCliError('response_limit', 'AI runtime output exceeds deployment limit.')); return; }
-      stderr += String(chunk);
-    });
+    for (const stream of ['stdout', 'stderr']) {
+      child[stream].on('data', chunk => {
+        if (!output.append(stream, chunk)) terminate(new AiCliError('response_limit', 'AI runtime output exceeds deployment limit.'));
+      });
+    }
     child.once('error', (error) => {
       if (error?.code === 'ENOENT') {
         finish(reject, new AiCliError('runtime_unavailable', `AI runtime ${command} is not installed.`, { fallbackEligible: true }));
@@ -214,6 +208,7 @@ export function runProcess(command, args, { input = null, timeoutMs = 15_000, ma
     child.once('close', (code) => {
       if (settled) return;
       if (terminationError) { signalGroup('SIGKILL'); finish(reject, terminationError); return; }
+      const { stdout, stderr } = output.finish();
       if (code === 0) finish(resolve, { stdout, stderr });
       else finish(reject, classifyCliFailure(stderr || stdout));
     });

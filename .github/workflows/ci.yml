@@ -19,6 +19,10 @@ jobs:
           PUPPETEER_SKIP_DOWNLOAD: 'true'
       - run: npm ci --prefix ui
       - run: npm test
+      - name: Test offline Python exchange protocol
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -m unittest discover -s tests -p 'test_growth_harness.py' -k ExchangeTests
       - run: npm run test:ui --prefix ui
       - run: npm run lint --prefix ui
       - run: npm run ui:build

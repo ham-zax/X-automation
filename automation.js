@@ -1,10 +1,11 @@
+import { hasRequiredPostCounts, measurementPostCounts, observedCount } from './measurement_counts.js';
 import 'dotenv/config';
 import { pathToFileURL } from 'node:url';
 import { fetchAccountPerformance } from './tech_news.js';
 import { refreshAllSourceSnapshots, refreshSourceSnapshot } from './source_refresh.js';
 import { refreshEditorialPlan } from './editorial.js';
-import { authorizeMainFeedContent, findOwnPublishedPostBrowser, publishMainFeedBrowser } from './x_browser_publish.js';
-import { getXApiMainFeedCapability, publishMainFeedApi } from './x_api_publish.js';
+import { authorizeMainFeedContent, findOwnPublishedPostBrowser } from './x_browser_publish.js';
+import { getXApiMainFeedCapability, getXApiNotSentProof, publishMainFeedApi } from './x_api_publish.js';
 import { refreshEngagementOpportunities } from './engagement.js';
 import {
   getAutonomousReplyGrant,
@@ -17,6 +18,7 @@ import {
 } from './autonomous_main_feed.js';
 import { reconcileRecordedActionWorkflow } from './pipeline.js';
 import {
+  closePublicationAttemptUnresolved,
   confirmPublicationAttemptNotSent,
   confirmPublicationAttemptPublished,
   conservativeMainFeedActivityAt,
@@ -46,6 +48,7 @@ import {
   recordPerformanceSnapshot,
   recordPublicationFollowerBaseline,
   recordPublicationMeasurement,
+  runStoreTransaction,
   saveDraft,
   saveQueueItem,
   setAppState,
@@ -145,8 +148,8 @@ export async function capturePublicationFollowerBaseline({
   const performance = await performanceSource(account, 1);
   if (performance?.error) return { captured: false, error: performance.error, baseline: null };
   const capturedAt = Number(performance?.capturedAt || performance?.profile?.capturedAt || Date.now());
-  const followers = Number(performance?.profile?.followersCount);
-  if (!Number.isFinite(capturedAt) || !Number.isFinite(followers)) {
+  const followers = observedCount(performance?.profile?.followersCount);
+  if (!Number.isFinite(capturedAt) || followers === null) {
     return { captured: false, error: 'Publication follower baseline unavailable from performance read.', baseline: null };
   }
   recordPerformanceSnapshot({ profile: performance.profile, posts: performance.posts || [], capturedAt });
@@ -178,9 +181,13 @@ export async function captureDuePublicationMeasurements({
   const performance = await performanceSource(account, Math.max(20, uniqueTweets.size * 2));
   if (performance?.error) return { due: due.length, captured: [], skipped: due, error: performance.error };
   const capturedAt = Number(performance?.capturedAt || performance?.profile?.capturedAt || Date.now());
-  recordPerformanceSnapshot({ profile: performance.profile, posts: performance.posts || [], capturedAt });
-  const followers = Number(performance?.profile?.followersCount);
-  if (!Number.isFinite(followers)) return { due: due.length, captured: [], skipped: due, error: 'Follower count unavailable from performance read.' };
+  // This caller closes its selected windows with richer context below.
+  // Letting snapshot import close them first would discard that context.
+  recordPerformanceSnapshot({
+    profile: performance.profile, posts: performance.posts || [], capturedAt, closePublicationWindows: false,
+  });
+  const followers = observedCount(performance?.profile?.followersCount);
+  if (followers === null) return { due: due.length, captured: [], skipped: due, error: 'Follower count unavailable from performance read.' };
   const postsById = new Map((performance.posts || []).map((post) => [String(post.id || ''), post]));
   const healthContext = compactMeasurementContext(getAccountHealthSummary({ now: capturedAt }));
   const captured = [];
@@ -190,6 +197,11 @@ export async function captureDuePublicationMeasurements({
     const post = postsById.get(String(item.tweetId));
     if (!post) {
       skipped.push({ ...item, reason: 'published_post_not_in_read' });
+      continue;
+    }
+    const counts = measurementPostCounts(post);
+    if (!hasRequiredPostCounts(counts) || capturedAt < item.dueAt) {
+      skipped.push({ ...item, reason: capturedAt < item.dueAt ? 'snapshot_precedes_due_window' : 'post_counts_unavailable' });
       continue;
     }
     const baseline = getPublicationFollowerBaseline(item.queueItemId, { fallbackFollowers: followers, fallbackAt: capturedAt });
@@ -203,17 +215,14 @@ export async function captureDuePublicationMeasurements({
       baselineAt: baseline.capturedAt,
       baselineFollowers: baseline.followers,
       capturedAt,
-      views: Number(post.views || 0),
-      likes: Number(post.likes || 0),
-      reposts: Number(post.retweets || post.reposts || 0),
-      replies: Number(post.replies || 0),
-      bookmarks: post.bookmarks == null && post.bookmarkCount == null ? null : Number(post.bookmarks ?? post.bookmarkCount),
+      ...counts,
       followers,
       attribution: suppliedAttribution,
       metadata: {
         dueAt: item.dueAt,
         baselineSource: baseline.source,
         baselineDelayMinutes: baseline.delayMinutes,
+        followerEvidenceAvailable: baseline.capturedAt < capturedAt,
         ...healthContext,
       },
     }));
@@ -261,7 +270,8 @@ export async function refreshBackgroundEditorialPlan({
 }
 
 function publicationAction(pipeline) {
-  return pipeline === 'reply' ? 'reply' : pipeline === 'quote' ? 'quote' : 'direct';
+  if (['reply', 'quote', 'repost'].includes(pipeline)) return pipeline;
+  return 'direct';
 }
 
 function reconciliationText(queueItem, draft) {
@@ -286,9 +296,10 @@ export async function reconcilePendingBrowserPublications({
   const pending = listPublicationAttempts({ states: ['send_started', 'investigating'], oldestFirst: true, limit: 200 })
     .concat(listPublicationAttempts({ state: 'confirmed_published', limit: 200 }))
     .filter((attempt) => ['original', 'quote', 'thread', 'reply', 'repost'].includes(attempt.pipeline));
-  if (!pending.length) return { checked: 0, reconciled: [], unresolved: [] };
+  if (!pending.length) return { checked: 0, reconciled: [], repaired: [], unresolved: [] };
 
   const reconciled = [];
+  const repaired = [];
   const unresolved = [];
   for (const attempt of pending) {
     const queueItem = getQueueItem(attempt.queueItemId);
@@ -313,10 +324,14 @@ export async function reconcilePendingBrowserPublications({
         createdAt: attempt.reconciledAt || attempt.sendStartedAt || attempt.claimedAt || Date.now(),
       });
       const reconciledQueue = reconcileRecordedActionWorkflow(candidate, action, recorded);
-      reconciled.push({ attemptId: attempt.attemptId, queueItemId: queueItem.id, candidateKey: queueItem.candidateKey, action, tweetId: attempt.outputTweetId, url: attempt.outputUrl, status: reconciledQueue?.status || null });
+      repaired.push({ attemptId: attempt.attemptId, queueItemId: queueItem.id, candidateKey: queueItem.candidateKey, action, tweetId: attempt.outputTweetId, url: attempt.outputUrl, status: reconciledQueue?.status || null });
       continue;
     }
 
+    if (attempt.transport === 'x_api_v2') {
+      unresolved.push({ attemptId: attempt.attemptId, queueItemId: queueItem.id, reason: 'official_api_requires_exact_reconciliation' });
+      continue;
+    }
     if (!authToken) {
       unresolved.push({ attemptId: attempt.attemptId, queueItemId: queueItem.id, reason: 'missing_auth_token' });
       continue;
@@ -366,31 +381,20 @@ export async function reconcilePendingBrowserPublications({
     const reconciledQueue = reconcileRecordedActionWorkflow(candidate, action, recorded);
     reconciled.push({ attemptId: attempt.attemptId, queueItemId: queueItem.id, candidateKey: queueItem.candidateKey, action, tweetId: identity.tweetId, url: identity.url || null, status: reconciledQueue?.status || null });
   }
-  return { checked: pending.length, reconciled, unresolved };
+  return { checked: pending.length, reconciled, repaired, unresolved };
 }
 
 function publicationCommentary(item) {
   return item.pipeline === 'thread' ? (item.threadParts || []).join('\n\n') : String(item.body || item.text || '');
 }
 
-function transportProvesNotSent(error) {
-  const code = String(error?.code || '');
-  return code === 'X_API_HTTP_ERROR'
-    || code === 'X_API_AUTH_MISSING'
-    || code === 'X_API_FETCH_UNAVAILABLE'
-    || code.startsWith('X_API_MISSING_')
-    || code.startsWith('X_API_UNSUPPORTED_')
-    || code === 'X_API_QUOTE_REQUIRES_ENTERPRISE'
-    || code === 'X_API_MEDIA_UPLOAD_UNAVAILABLE';
-}
-
 export async function processMainFeedQueue({
   now = Date.now(),
   autoPost = AUTO_POST,
   apiAccessToken = process.env.X_API_ACCESS_TOKEN,
-  account = process.env.X_ACCOUNT || 'ham_zax',
-  transport = String(apiAccessToken || '').trim() ? publishMainFeedApi : null,
-  transportCapability = null,
+  account = process.env.X_ACCOUNT,
+  accountId = process.env.X_ACCOUNT_ID,
+  apiFetch = globalThis.fetch,
 } = {}) {
   const currentTime = Number(now);
   if (!Number.isFinite(currentTime)) throw new Error('processMainFeedQueue requires a numeric now timestamp.');
@@ -406,13 +410,7 @@ export async function processMainFeedQueue({
   });
   const eligible = decisions.filter((item) => item.eligible);
   if (!eligible.length) return { action: items.length ? 'blocked' : 'no-main-feed', decision: null, decisions };
-  const capabilityFor = typeof transportCapability === 'function'
-    ? transportCapability
-    : transport === publishMainFeedApi
-      ? (item) => getXApiMainFeedCapability(item, { accessToken: apiAccessToken })
-      : typeof transport === 'function'
-        ? () => ({ supported: true, code: 'custom_transport', reason: 'Caller supplied a mutation transport.' })
-        : () => ({ supported: false, code: 'compliant_transport_unavailable', reason: 'No compliant X mutation transport is configured.' });
+  const capabilityFor = (item) => getXApiMainFeedCapability(item, { accessToken: apiAccessToken, account, accountId });
   const decision = eligible.find((item) => capabilityFor(item.item).supported) || eligible[0];
   const capability = capabilityFor(decision.item);
   if (decision.recommendedAt > currentTime) {
@@ -431,7 +429,7 @@ export async function processMainFeedQueue({
       error: `Delegated approval used persona ${decision.item.behavior?.personaModelVersion || 'unknown'}; current persona is ${personaVersion || 'unknown'}. Re-review before publication.`,
     };
   }
-  if (transport === publishMainFeedBrowser || typeof transport !== 'function' || !capability.supported) {
+  if (!capability.supported) {
     return {
       action: 'transport-blocked',
       decision,
@@ -442,32 +440,49 @@ export async function processMainFeedQueue({
   }
 
   const contentGate = authorizeMainFeedContent(decision.item);
-  const transportName = transport === publishMainFeedApi ? 'x_api_v2' : 'custom_transport';
-  const claimedResult = claimQueueItemForPublication(decision.item.id, {
-    expectedUpdatedAt: decision.item.updatedAt,
-    now: currentTime,
-    transport: transportName,
-    claimHolder: 'automation',
-  });
-  if (!claimedResult) return { action: 'claim-lost', decision, decisions };
-  const claimed = claimedResult.queueItem;
-  const attempt = claimedResult.attempt;
-
-  markPublicationAttemptSendStarted(attempt.attemptId, {
-    now: Date.now(),
-    preSendEvidence: {
-      transport: transportName,
-      capabilityCode: capability.code || null,
-      authorityRevalidatedAt: Date.now(),
-    },
-  });
+  const transportName = 'x_api_v2';
+  let claimed = null;
+  let attempt = null;
+  const claimLost = new Error('The exact approved version changed before send.');
 
   let output;
   try {
-    output = await transport(decision.item, { accessToken: apiAccessToken }, { account, contentGate });
+    output = await publishMainFeedApi(decision.item, { accessToken: apiAccessToken }, {
+      account, accountId, contentGate, fetchImpl: apiFetch,
+      beforeDispatch: (identity) => {
+        const checkedAt = Date.now();
+        const claim = runStoreTransaction(() => {
+          const result = claimQueueItemForPublication(decision.item.id, {
+            expectedUpdatedAt: decision.item.updatedAt,
+            now: checkedAt,
+            transport: transportName,
+            claimHolder: 'automation',
+          });
+          if (!result || JSON.stringify(result.queueItem.approvalSnapshot) !== JSON.stringify(decision.item.approvalSnapshot)) {
+            throw claimLost;
+          }
+          const started = markPublicationAttemptSendStarted(result.attempt.attemptId, {
+            now: checkedAt,
+            preSendEvidence: {
+              transport: transportName, capabilityCode: capability.code, authorityRevalidatedAt: checkedAt,
+              accountId: identity.id, accountUsername: identity.username,
+            },
+          });
+          return { queueItem: result.queueItem, attempt: started };
+        });
+        claimed = claim.queueItem;
+        attempt = claim.attempt;
+        return true;
+      },
+    });
   } catch (error) {
     const message = String(error?.message || error || 'Publication transport failed.');
-    if (transportProvesNotSent(error)) {
+    if (!attempt) {
+      if (error === claimLost) return { action: 'claim-lost', decision, decisions };
+      return { action: 'transport-blocked', decision, decisions, transportCapability: capability, error: message };
+    }
+    const notSentProof = getXApiNotSentProof(error);
+    if (notSentProof) {
       const resolved = confirmPublicationAttemptNotSent(attempt.attemptId, {
         reason: message,
         evidence: {
@@ -475,17 +490,19 @@ export async function processMainFeedQueue({
           transport: transportName,
           code: error?.code || null,
           status: error?.status || null,
+          notSentProof,
         },
       });
       return { action: 'not-sent', decision, decisions, attempt: resolved.attempt, queueItem: resolved.queueItem, error: message };
     }
 
-    const uncertain = markPublicationAttemptInvestigating(attempt.attemptId, {
+    const uncertain = closePublicationAttemptUnresolved(attempt.attemptId, {
       reason: `Transport result requires reconciliation and must not be retried automatically: ${message}`,
       evidence: {
         transport: transportName,
         code: error?.code || null,
         outcomeKnown: false,
+        automaticReconciliationAvailable: false,
       },
       executionEvidence: {
         tweetId: error?.tweetId || null,
@@ -585,6 +602,9 @@ export async function runEngagementAutonomousCycle({
     publicationReconciliation = await reconcilePendingBrowserPublications();
     if (publicationReconciliation.reconciled.length) {
       console.log(`[automation] Reconciled ${publicationReconciliation.reconciled.length} ambiguous browser publication(s) from live X.`);
+    }
+    if (publicationReconciliation.repaired?.length) {
+      console.log(`[automation] Replayed local records for ${publicationReconciliation.repaired.length} already-confirmed publication(s).`);
     }
   } catch (error) {
     publicationReconciliation = { checked: 0, reconciled: [], unresolved: [], error: error.message };
@@ -729,7 +749,7 @@ async function runCycleBody() {
   } else if (mainFeed.action === 'posted-recording-incomplete') {
     console.log(`[automation] Publication outcome requires reconciliation and will not be retried automatically: ${mainFeed.error}`);
   } else if (mainFeed.action === 'claim-lost') {
-    console.log('[automation] Main-feed recommendation changed before claim; no transport call was made.');
+    console.log('[automation] Main-feed recommendation changed before claim; no publication request was made.');
   } else if (mainFeed.action === 'transport-blocked') {
     console.log(`[automation] Main-feed mutation blocked without claiming queue work: ${mainFeed.error}`);
   } else if (mainFeed.action === 'blocked') {

@@ -134,19 +134,40 @@ whether public action is permitted. Missed wakes create no publishing quota.
 Continuous `automation.js` and the old model-rotation watchdog are retired.
 Do not enable their services. The dashboard remains an inspection interface.
 Historical deployment evidence lives in `docs/ARM_24X7_HANDOFF.md`.
-The installed ARM operator and dashboard point to the same YAML file. A unit
-reload is needed only after changing the unit pointer, not after editing YAML.
+The unit configuration selects the YAML file through `X_GROWTH_CONFIG_FILE`.
+In that file, verify the operator runtime, engine, and model separately from the
+role bindings. On ARM an active dashboard does not mean the Growth Agent service
+or its timer is active. Inspect installed service and timer state before treating
+any historical rollout note as current.
 
-## DeepSeek selection, 31 October — retired 12 November
+An ordinary scheduled wake runs one bounded, cache-fed controller tick, not an
+always-running browser operator. The controller has its own supported runtime
+lanes. Selecting Pi for the operator and Writer roles does not make Pi a supported
+ephemeral controller lane; an unsupported selection blocks instead of silently
+switching providers. Other policy or data gates can stop the tick earlier.
+
+### Provider selection and availability
+
+For the Pi engine, an explicit `provider/model` binding selects that provider.
+The standalone OpenCode2 API service can run independently of the dashboard,
+the Growth Agent timer, and a runner selecting another provider. A model alias
+in a stored catalog, including one ending in `free`, does not establish current
+entitlement, pricing, or upstream reachability. Use sanitized service and
+configuration metadata during a release review; do not run a live request or
+connect a signed-in browser as part of offline verification.
+
+If a gateway is intended for local callers only, verify its bind address and
+network access controls separately. A loopback client URL does not prove the
+gateway itself listens only on loopback.
+
+## Historical DeepSeek selection, 31 October — retired 12 November
 
 The versioned `arm/deepseek.conf` drop-in selected OpenCode with
 `opencode2api/deepseek-v4.1-flash-free`, max effort and profile Reply mode.
-Both that drop-in and `arm/experiment.conf` (`X_GROWTH_AGENT_EXPERIMENT=1`) are
-retired and removed from the repository; native Codex `gpt-6.1-terra` at `low`
-in `arm/growth-agent.yaml` is the only operator selection. Remove any installed
-copy under `x-test-growth-agent.service.d/` and reload the user manager.
-The historical record below describes the retired selection, not current state.
-Model bindings remain runtime state, not Git data.
+That drop-in and `arm/experiment.conf` (`X_GROWTH_AGENT_EXPERIMENT=1`) were
+retired. The model selected at retirement was native Codex `gpt-6.1-terra` at
+`low`. The following rollout evidence is historical, not a statement about the
+currently installed configuration, activity, or availability.
 
 The installed OpenCode executable supports operator sessions. Its SDK/server
 structured-output interface does not match the existing Writer adapter. The

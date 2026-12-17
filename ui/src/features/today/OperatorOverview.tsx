@@ -1,133 +1,116 @@
 import { useGrowthOperator } from '../../api/client'
-import { Badge, formatDateTime } from '../../components/primitives'
-
-function actionSummary(actions: { replies: number; quotes: number; reposts: number; originals: number; total: number }) {
-  if (!actions.total) return 'No public actions'
-  const parts = [
-    actions.replies ? `${actions.replies} ${actions.replies === 1 ? 'reply' : 'replies'}` : '',
-    actions.quotes ? `${actions.quotes} ${actions.quotes === 1 ? 'quote' : 'quotes'}` : '',
-    actions.reposts ? `${actions.reposts} ${actions.reposts === 1 ? 'repost' : 'reposts'}` : '',
-    actions.originals ? `${actions.originals} ${actions.originals === 1 ? 'post' : 'posts'}` : '',
-  ].filter(Boolean)
-  return parts.join(' · ')
-}
+import { Badge, Disclosure, Notice, formatDateTime } from '../../components/primitives'
+import { lastActionSummary, operatorStatusView } from './operatorStatus'
 
 export function OperatorOverview() {
   const operator = useGrowthOperator()
   const readiness = operator.data?.readiness
-
-  if (operator.error) {
-    return (
-      <section className="operator-surface operator-overview" aria-labelledby="operator-overview-title">
-        <div className="operator-overview-heading">
-          <div>
-            <h3 id="operator-overview-title">Growth</h3>
-            <p>Autonomous growth status is temporarily unavailable.</p>
-          </div>
-          <a href="#/settings/growth-operator" className="action-button">Settings</a>
-        </div>
-        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{operator.error.message}</div>
-      </section>
-    )
-  }
-
-  if (!readiness) {
-    return (
-      <section className="operator-surface operator-overview" aria-labelledby="operator-overview-title">
-        <div className="operator-overview-heading">
-          <div>
-            <h3 id="operator-overview-title">Growth</h3>
-            <p>Checking whether autonomous growth is ready.</p>
-          </div>
-        </div>
-      </section>
-    )
-  }
-
-  const agentActive = Boolean(readiness.reasoningAgent.attached && readiness.reasoningAgent.activeRunId)
-  const xConnected = Boolean(readiness.transports.browserAgent.accountVerified || readiness.sensors.xForYou.authenticatedAccountVerified)
-  const unresolved = readiness.reconciliation.closedUnresolvedCount
-  const verificationInProgress = readiness.reconciliation.activeCount
-  const schedulerReady = Boolean(readiness.scheduler.growthAgent.configured && readiness.scheduler.growthAgent.enabled)
-  const reportedToolFailures = readiness.scheduler.growthAgent.lastInvocationResult?.toolFailures
-  const toolFailures = typeof reportedToolFailures === 'number' && Number.isFinite(reportedToolFailures) ? reportedToolFailures : 0
-  const needsAttention = toolFailures > 0 || !readiness.permission.live
-    || readiness.accountHealth.constrained
-    || !xConnected
-    || (verificationInProgress > 0 && !agentActive)
-  const growthState = needsAttention ? 'Needs attention' : agentActive ? 'Growing' : 'Ready'
-  const growthTone = needsAttention ? 'warning' : agentActive ? 'info' : 'success'
-  const attention: string[] = []
-
-  if (toolFailures > 0) attention.push(`The last agent session completed with ${toolFailures} failed tool commands. Its publications and run result are tracked separately; inspect Claive logs for the failed commands.`)
-  if (!readiness.permission.live) attention.push('Autonomous growth is paused or not in Live mode.')
-  if (!xConnected) attention.push('The authenticated X account is not currently verified.')
-  if (readiness.accountHealth.constrained) {
-    attention.push(readiness.accountHealth.reasons[0]?.message || 'Account health is currently constraining public actions.')
-  }
-  if (verificationInProgress > 0 && !agentActive) attention.push(`${verificationInProgress} ${verificationInProgress === 1 ? 'action is' : 'actions are'} mid-verification while the agent is idle.`)
-
-  const accountHandle = readiness.transports.browserAgent.accountObserved || readiness.transports.browserAgent.accountExpected
-  const lastRun = readiness.lastRun
+  const view = readiness ? operatorStatusView(readiness) : null
+  const refreshFailed = Boolean(operator.error)
+  const lastRun = readiness?.lastRun
+  const rows = view ? [
+    { name: 'Growth Operator permission', status: view.permission, clock: '' },
+    { name: 'Agent activity', status: view.agent, clock: 'Last report' },
+    { name: 'Growth Run schedule', status: view.schedule, clock: view.schedule.label === 'Problem reported' ? 'Last check' : 'Reported wake' },
+    { name: 'Background publishing', status: view.publishing, clock: '' },
+  ] : []
 
   return (
     <section className="operator-surface operator-overview" aria-labelledby="operator-overview-title">
       <div className="operator-overview-heading">
         <div>
-          <h3 id="operator-overview-title">Growth</h3>
-          <p>One glance for readiness, agent activity, X connection, and anything that needs intervention.</p>
+          <h2 id="operator-overview-title">Operator status</h2>
+          <p>Permission, agent activity, and publishing are separate. Use this report to see which is available.</p>
+          {view?.checkedAt && (
+            <p className="text-xs" role="status">{refreshFailed ? 'Showing last available report' : 'Last checked'} · {formatDateTime(view.checkedAt)}</p>
+          )}
         </div>
-        <a href="#/settings/growth-operator" className="action-button">Settings</a>
-      </div>
-
-      <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Growth status">
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Growth</div>
-          <div className="mt-2"><Badge tone={growthTone}>{growthState}</Badge></div>
-          <p className="mt-2 text-sm text-slate-600">{growthState === 'Growing' ? 'An autonomous run is active.' : growthState === 'Ready' ? 'Ready for the next Growth Run.' : 'One or more conditions need attention.'}</p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Agent</div>
-          <div className="mt-2 text-lg font-semibold text-slate-950">{agentActive ? 'Active' : 'Idle'}</div>
-          <p className="mt-1 text-sm text-slate-600">{agentActive ? 'Working on the current Growth Run.' : 'No reasoning agent is working right now.'}</p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">X</div>
-          <div className="mt-2 text-lg font-semibold text-slate-950">{xConnected ? `Connected as @${accountHandle}` : 'Browser unavailable'}</div>
-          <p className="mt-1 text-sm text-slate-600">{xConnected ? 'Account identity has been verified.' : 'Reconnect the authenticated X browser before public actions.'}</p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">Last run</div>
-          <div className="mt-2 text-lg font-semibold text-slate-950">{lastRun ? actionSummary(lastRun.actions) : 'No run yet'}</div>
-          <p className="mt-1 text-sm text-slate-600">{lastRun ? `${lastRun.status}${lastRun.finishedAt ? ` · ${formatDateTime(lastRun.finishedAt)}` : ''}` : 'Completed Growth Runs will appear here.'}</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="action-button" disabled={operator.isFetching} onClick={() => void operator.refetch()}>
+            {operator.isFetching ? 'Checking…' : refreshFailed ? 'Retry status' : 'Refresh status'}
+          </button>
+          <a href="#/settings/growth-operator" className="action-button">Delegation settings</a>
         </div>
       </div>
 
-      {attention.length > 0 && (
-        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4" aria-label="Growth attention">
-          <div className="flex items-center justify-between gap-3">
-            <h4 className="font-semibold text-amber-950">Attention</h4>
-            <Badge tone="warning">{attention.length}</Badge>
-          </div>
-          <ul className="mt-2 space-y-1 text-sm text-amber-950">
-            {attention.map((item) => <li key={item}>• {item}</li>)}
-          </ul>
+      {refreshFailed && (
+        <div role="status" className="mt-4">
+          <Notice tone="warning" title={view ? 'Could not refresh operator status' : 'Operator status unavailable'}>
+            {view ? 'The details below are from the last report, not a current check.' : 'Planning can continue, but current readiness could not be verified.'}
+          </Notice>
         </div>
       )}
 
-      <details className="mt-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
-        <summary className="cursor-pointer text-sm font-semibold text-slate-700">Diagnostics</summary>
-        <div className="mt-3 grid gap-2 text-sm text-slate-600 md:grid-cols-2">
-          <p><strong className="text-slate-900">Delegation:</strong> {readiness.permission.state} · {readiness.permission.mode}</p>
-          <p><strong className="text-slate-900">Agent runtime:</strong> {readiness.reasoningAgent.attached ? 'attached' : 'detached'}{readiness.reasoningAgent.lastSeenAt ? ` · ${formatDateTime(readiness.reasoningAgent.lastSeenAt)}` : ''}</p>
-          <p><strong className="text-slate-900">For You:</strong> {readiness.sensors.xForYou.count} stored · {readiness.sensors.xForYou.fresh ? 'fresh' : 'stale'}</p>
-          <p><strong className="text-slate-900">Scheduler:</strong> {schedulerReady ? 'active' : 'inactive'}</p>
-          <p><strong className="text-slate-900">Reply budget:</strong> {readiness.permission.autonomousReply.remainingBudget == null ? 'no fixed count limit' : `${readiness.permission.autonomousReply.remainingBudget} remaining`}</p>
-          <p><strong className="text-slate-900">X API main-feed transport:</strong> {readiness.transports.xApi.credentialsPresent ? 'credentials present' : 'unavailable · missing access token'}</p>
-          <p><strong className="text-slate-900">Publication state:</strong> {verificationInProgress} active · {unresolved} unresolved</p>
-          <p><strong className="text-slate-900">Run:</strong> {readiness.reasoningAgent.activeRunId ? `${readiness.reasoningAgent.activeRunStage || 'active'}` : 'none active'}</p>
-        </div>
-      </details>
+      {!view && !refreshFailed && <p role="status" className="mt-4 text-sm text-slate-600">Checking operator status…</p>}
+
+      {view && (
+        <>
+          {view.concerns.length > 0 && (
+            <div className="mt-4">
+              <Notice tone="warning" title="Needs a closer look">
+                <ul className="space-y-3">
+                  {view.concerns.map(item => (
+                    <li key={item.title} className="space-y-0.5">
+                      <strong>{item.title}</strong>
+                      <p>{item.detail}</p>
+                      {item.href && <a href={item.href} className="inline-block font-semibold underline">{item.link}</a>}
+                    </li>
+                  ))}
+                </ul>
+              </Notice>
+            </div>
+          )}
+
+          <dl className="operator-state-cards mt-4" aria-label="Reported operator state">
+            {rows.map(({ name, status, clock }) => (
+              <div key={name} className="operator-state-card">
+                <dt>{name}</dt>
+                <dd className="mt-2 space-y-2">
+                  <Badge tone={status.tone}>{status.label}</Badge>
+                  <p>{status.detail}</p>
+                  {status.at && <p className="operator-state-clock">{clock} · {formatDateTime(status.at)}</p>}
+                </dd>
+              </div>
+            ))}
+          </dl>
+
+          <Disclosure summary="Evidence and last run" className="mt-4 border-t border-slate-200 pt-2">
+            <dl className="grid gap-4 text-sm text-slate-600 sm:grid-cols-2">
+              <div>
+                <dt className="font-semibold text-slate-900">X account evidence</dt>
+                <dd className="mt-1">
+                  <Badge tone={view.evidence.tone}>{view.evidence.label}</Badge>
+                  <p className="mt-1">{view.evidence.detail}</p>
+                  {view.evidence.at && <p className="mt-1 text-xs">Observed {formatDateTime(view.evidence.at)}</p>}
+                </dd>
+              </div>
+              <div>
+                <dt className="font-semibold text-slate-900">Background check</dt>
+                <dd className="mt-1">
+                  {view.backgroundCheckAt ? formatDateTime(view.backgroundCheckAt) : 'No background check recorded'}
+                  {view.backgroundCheckAt && view.backgroundStale && <p className="mt-1">No recent check has been recorded.</p>}
+                  <p className="mt-1">{view.open} open · {view.unknown} unresolved attempts</p>
+                </dd>
+              </div>
+              <div>
+                <dt className="font-semibold text-slate-900">Last recorded run</dt>
+                <dd className="mt-1">
+                  {lastRun ? lastActionSummary(lastRun.actions) : 'No completed run recorded'}
+                  {lastRun?.finishedAt && <p className="mt-1 text-xs">{formatDateTime(lastRun.finishedAt)}</p>}
+                </dd>
+              </div>
+              <div>
+                <dt className="font-semibold text-slate-900">Reply budget</dt>
+                <dd className="mt-1">
+                  {readiness?.permission.autonomousReply.remainingBudget == null
+                    ? 'No remaining budget reported'
+                    : `${readiness.permission.autonomousReply.remainingBudget} remaining`}
+                </dd>
+              </div>
+            </dl>
+          </Disclosure>
+        </>
+      )}
     </section>
   )
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import {
   useEditorialAddResearchSource,
   useEditorialDismiss,
@@ -13,7 +13,7 @@ import {
   type EditorialSourceFreshness,
   type TodayAction,
 } from '../../api/client'
-import { Badge, Disclosure, Loading, Error, Empty, Notice, Pending, formatDateTime } from '../../components/primitives'
+import { Badge, Disclosure, Loading, Error, Notice, Pending, formatDateTime } from '../../components/primitives'
 import { MetricCard, PageHeader } from '../../components/workspace'
 import { navigate } from '../../router'
 import { OperatorOverview } from './OperatorOverview'
@@ -320,22 +320,20 @@ function EditorialPlan({ objective, onObjectiveChange }: { objective: EditorialO
 }
 
 function ActionCard({ action }: { action: TodayAction }) {
-  const tone = action.tone === 'primary' ? 'primary' : action.tone
-
   return (
     <a
       href={action.href}
       className="operator-surface block p-5 hover:border-[var(--ui-primary-border)] sm:p-6"
-      data-tone={tone}
+      data-tone={action.tone}
     >
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex-1">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 flex-1">
           <p className="text-xs font-medium uppercase tracking-wide text-slate-500">{action.eyebrow}</p>
           <h3 className="mt-2 text-lg font-semibold text-slate-900">{action.title}</h3>
           <p className="mt-2 text-sm leading-7 text-slate-600">{action.body}</p>
         </div>
         <span className="shrink-0 text-sm font-semibold text-indigo-700">
-          {action.action}
+          {action.action} <span aria-hidden="true">→</span>
         </span>
       </div>
     </a>
@@ -343,96 +341,81 @@ function ActionCard({ action }: { action: TodayAction }) {
 }
 
 export function Today() {
-  const { data, isLoading, error, refetch } = useToday()
+  const { data, isLoading, isFetching, error, refetch } = useToday()
   const growthFocus = useGrowthFocus()
-  const [objective, setObjective] = useState<EditorialObjective>('qualified_growth')
-
-  useEffect(() => {
-    if (growthFocus.data?.profile.defaultObjective) setObjective(growthFocus.data.profile.defaultObjective)
-  }, [growthFocus.data?.profile.defaultObjective])
-
-  if (isLoading) {
-    return <Loading message="Loading your workspace..." />
-  }
-
-  if (error) {
-    return <Error message={error.message} onRetry={() => refetch()} />
-  }
-
-  if (!data) {
-    return <Empty title="Workspace unavailable" message="Try refreshing the page." />
-  }
+  const [chosenObjective, setObjective] = useState<EditorialObjective | null>(null)
+  const objective = chosenObjective ?? growthFocus.data?.profile.defaultObjective ?? 'qualified_growth'
+  const actions = data?.actions ?? []
 
   return (
     <div className="space-y-8">
       <PageHeader
-        eyebrow="Agent-led growth · Human oversight"
-        title="Growth workspace"
-        note={data.taskCount === 0
-          ? 'You are caught up. Nothing requires a decision right now.'
-          : data.taskCount === 1
-            ? '1 decision is worth your attention.'
-            : `${data.taskCount} decisions are worth your attention.`}
-        right={(
-          <a
-            href="#/discover"
-            className="action-button" data-variant="secondary"
-          >
-            Find new signals
-          </a>
-        )}
+        eyebrow="Growth workspace"
+        title="Today"
+        note={error ? 'The latest decision list could not be checked.'
+          : !data ? 'Checking for anything that needs a decision.'
+          : actions.length === 0 ? 'Nothing requires a decision in the latest report.'
+          : actions.length === 1 ? '1 item needs your attention.'
+          : `${actions.length} items need your attention.`}
+        right={<a href="#/discover" className="action-button" data-variant="secondary">Find new signals</a>}
       />
+
+      <section aria-labelledby="today-attention" aria-busy={isFetching}>
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <h2 id="today-attention" className="text-xl font-semibold tracking-tight text-slate-900">Needs your attention</h2>
+          {data && <Badge tone={actions.length ? 'warning' : 'neutral'}>{actions.length}</Badge>}
+        </div>
+        {error && (
+          <div role="status" className="mb-3">
+            <Notice tone="warning" title={data ? 'Could not refresh decisions' : 'Decisions unavailable'}>
+              <p>{data ? 'Showing the last loaded items.' : 'Operator status can still load separately.'}</p>
+              <button type="button" className="action-button mt-2" disabled={isFetching} onClick={() => void refetch()}>
+                {isFetching ? 'Checking…' : 'Retry decisions'}
+              </button>
+            </Notice>
+          </div>
+        )}
+        {isLoading && <Loading message="Loading decisions…" />}
+        {actions.length > 0 ? (
+          <div className="grid gap-3 lg:grid-cols-2">
+            {actions.map((action, index) => <ActionCard key={index} action={action} />)}
+          </div>
+        ) : data && !error && (
+          <p className="text-sm text-slate-600">No pending decisions. Browse <a href="#/discover" className="font-semibold underline">Discover</a> when you want a new source.</p>
+        )}
+      </section>
 
       <OperatorOverview />
 
-      {data.actions.length > 0 && (
-        <section aria-labelledby="today-attention">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <div>
-              <div className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">Now</div>
-              <h3 id="today-attention" className="mt-1 text-xl font-semibold tracking-tight text-slate-900">Needs your attention</h3>
-            </div>
-            <span className="text-sm tabular-nums text-slate-500">{data.actions.length}</span>
-          </div>
-          <div className="grid gap-3 lg:grid-cols-2">
-            {data.actions.map((action, index) => (
-              <ActionCard key={index} action={action} />
-            ))}
-          </div>
-        </section>
-      )}
-
-      <Disclosure summary="Analysis & planning" className="border-t border-slate-200 pt-4">
-        <div className="space-y-8 pb-2">
-          <section aria-labelledby="today-pulse">
-            <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
-              <div>
-                <div className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">Current state</div>
-                <h3 id="today-pulse" className="mt-1 text-lg font-semibold text-slate-900">Growth pulse</h3>
+      {data && (
+        <Disclosure summary="Analysis & planning" className="border-t border-slate-200 pt-4">
+          <div className="space-y-8 pb-2">
+            <section aria-labelledby="today-pulse">
+              <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <div className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">Current state</div>
+                  <h3 id="today-pulse" className="mt-1 text-lg font-semibold text-slate-900">Growth pulse</h3>
+                </div>
+                <a href="#/results" className="text-sm font-semibold text-indigo-700 hover:underline">View performance →</a>
               </div>
-              <a href="#/results" className="text-sm font-semibold text-indigo-700 hover:underline">View performance →</a>
-            </div>
-            <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
-              <MetricCard label="Active conversations" value={data.stats.activeConversations} tone="primary" />
-              <MetricCard label="Posts awaiting review" value={data.stats.waitingForReview} tone="warning" />
-              <MetricCard label="Useful interactions · 7d" value={data.stats.meaningfulInteractions7d} tone="info" />
-              <MetricCard
-                label="Relevant followers · 24h"
-                value={data.stats.newRelevantFollowers24h}
-                note={`of ${data.stats.newlyObservedFollowers24h} newly observed`}
-                tone="success"
-              />
-            </div>
-          </section>
+              <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+                <MetricCard label="Active conversations" value={data.stats.activeConversations} tone="primary" />
+                <MetricCard label="Posts awaiting review" value={data.stats.waitingForReview} tone="warning" />
+                <MetricCard label="Useful interactions · 7d" value={data.stats.meaningfulInteractions7d} tone="info" />
+                <MetricCard label="Relevant followers · 24h" value={data.stats.newRelevantFollowers24h}
+                  note={`of ${data.stats.newlyObservedFollowers24h} newly observed`} tone="success" />
+              </div>
+            </section>
 
-          <EditorialPlan objective={objective} onObjectiveChange={setObjective} />
+            <EditorialPlan objective={objective} onObjectiveChange={setObjective} />
 
-          <div className="text-sm text-slate-600">
-            <strong className="text-slate-900">Account health:</strong> {data.accountHealth.label}
-            {data.nextScheduled && <> · Next post {formatDateTime(data.nextScheduled.recommendedAt)} · {data.automation ? 'automation enabled' : 'manual publishing'}</>}
+            <div className="text-sm text-slate-600">
+              <strong className="text-slate-900">Account health:</strong> {data.accountHealth.label}
+              {data.nextScheduled && <> · Recommended post time {formatDateTime(data.nextScheduled.recommendedAt)}. This is not a scheduled send.</>}
+            </div>
           </div>
-        </div>
-      </Disclosure>
+        </Disclosure>
+      )}
     </div>
   )
 }

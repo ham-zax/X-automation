@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useCreate, useQueueAction, type QueueItemView, type SchedulePlan } from '../../api/client'
 import {
   Badge,
@@ -7,7 +7,6 @@ import {
   GatePanel,
   Loading,
   Notice,
-  Pending,
   formatDateTime,
   fromDatetimeLocal,
   toDatetimeLocal,
@@ -15,6 +14,7 @@ import {
 import { GrowthFitPanel } from './GrowthFitPanel'
 import { PageHeader, SegmentedTabs } from '../../components/workspace'
 import { buildPostViews } from './createView'
+import { countUnknownPosts } from './postReviewView'
 
 const ROUTE_OPTIONS = [
   ['original', 'Original post'],
@@ -84,7 +84,7 @@ function SchedulePanel({ item, schedule }: { item: QueueItemView; schedule: Sche
         <Badge tone={schedule.eligible ? 'success' : 'warning'}>{schedule.eligible ? (schedule.manualOnly ? 'Ready to repost' : 'Ready') : 'Not ready'}</Badge>
       </div>
       {schedule.manualOnly && (
-        <div className="mt-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">The web app does not click Repost itself. A running Growth Operator can atomically claim this approved source and execute the native Repost through the browser-agent lane, or you can repost manually and record completion here.</div>
+        <div className="mt-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">The web app does not repost for you. If you already reposted this exact source yourself, you can record completion here.</div>
       )}
       <form
         className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4"
@@ -141,11 +141,12 @@ function SchedulePanel({ item, schedule }: { item: QueueItemView; schedule: Sche
 
 function QueueCard({ item, compact = false }: { item: QueueItemView; compact?: boolean }) {
   const review = useQueueAction('review')
-  const approve = useQueueAction('approve')
+  const approve = useQueueAction<{ key: string; reviewRevision: string }>('approve')
   const completeRepost = useQueueAction('complete-repost')
   const discard = useQueueAction('discard')
 
   const mainFeedReview = item.status === 'needs_review' && ['original', 'quote', 'thread', 'repost'].includes(item.pipeline)
+  const reviewRevision = item.reviewRevision
   const canApprove = mainFeedReview && (item.pipeline === 'repost'
     ? item.growthFit.allowed
     : (item.draft != null && item.draft.qualityScore >= 40 && item.draft.gates?.passed === true && item.draft.growthPackaging?.ready === true))
@@ -196,7 +197,7 @@ function QueueCard({ item, compact = false }: { item: QueueItemView; compact?: b
     )
   }
 
-  const publicationState = item.publishStartedAt || item.publishedAt || item.publishError ? (
+  const publicationState = item.status === 'unresolved' || item.publishStartedAt || item.publishedAt || item.publishError ? (
     <div className="mt-2 text-xs text-slate-500">
       {item.status === 'unresolved'
         ? <span className="font-semibold text-amber-700">Outcome unresolved · duplicate fenced</span>
@@ -246,17 +247,8 @@ function QueueCard({ item, compact = false }: { item: QueueItemView; compact?: b
             {item.status === 'published' ? 'View text' : item.status === 'drafting' ? 'Continue draft' : 'Review draft'}
           </a>
         )}
-        {canApprove && item.pipeline !== 'repost' && (
-          approve.isPending && approve.variables?.key === item.candidateKey ? (
-            <Pending label="Approving…" />
-          ) : (
-            <button onClick={() => approve.mutate({ key: item.candidateKey })} className="action-button" data-variant="success">
-              Approve for publishing
-            </button>
-          )
-        )}
-        {canApprove && item.pipeline === 'repost' && (
-          <button onClick={() => approve.mutate({ key: item.candidateKey })} disabled={approve.isPending} className="action-button" data-variant="success">Approve repost</button>
+        {canApprove && item.pipeline === 'repost' && reviewRevision && (
+          <button onClick={() => approve.mutate({ key: item.candidateKey, reviewRevision })} disabled={approve.isPending} className="action-button" data-variant="success">Approve this exact repost source</button>
         )}
         {item.pipeline === 'repost' && item.status === 'approved' && (
           <button
@@ -355,13 +347,18 @@ function QueueCard({ item, compact = false }: { item: QueueItemView; compact?: b
 export function Create() {
   const { data, isLoading, error, refetch } = useCreate()
   const [activeView, setActiveView] = useState<string | null>(null)
+  const unresolvedHeading = useRef<HTMLHeadingElement>(null)
+  const [jumpRequest, requestJump] = useState(0)
+  useEffect(() => {
+    if (jumpRequest > 0) unresolvedHeading.current?.focus()
+  }, [jumpRequest])
 
   if (isLoading) {
-    return <Loading message="Loading your create workspace..." />
+    return <Loading message="Loading Posts…" />
   }
 
-  if (error) {
-    return <Error message={error.message} onRetry={() => refetch()} />
+  if (error && !data) {
+    return <div className="space-y-6"><PageHeader title="Posts" /><Error message={error.message} onRetry={() => refetch()} /></div>
   }
 
   if (!data || data.sections.length === 0) {
@@ -372,9 +369,10 @@ export function Create() {
           title="Posts"
           note="Draft → review → approve → publish."
         />
-        <div className="rounded-lg border border-slate-200 bg-white p-6 text-sm text-slate-600">
-          No active post work. Start in Discover and choose what a source should become.
-        </div>
+        <Notice tone="neutral" title="No posts yet">
+          Start from a source in Discover, then choose what to draft.
+          <div className="mt-3"><a href="#/discover" className="action-button" data-variant="primary">Go to Discover</a></div>
+        </Notice>
       </div>
     )
   }
@@ -386,6 +384,7 @@ export function Create() {
     || views[0]
   const selectedView = views.find((view) => view.id === activeView) || initialView
   const visibleSections = selectedView.sections.filter((section) => section.items.length > 0)
+  const unknownCount = countUnknownPosts(data.sections)
 
   return (
     <div className="space-y-6">
@@ -396,26 +395,36 @@ export function Create() {
         right={<Badge tone={data.automation ? 'info' : 'neutral'}>Background auto-post {data.automation ? 'requested' : 'off'}</Badge>}
       />
 
-      <p className="text-sm text-slate-500">Background publication needs both an approved item and a supported transport. A running agent can use its separately authorized browser lane.</p>
+      <p className="text-sm text-slate-500">Background publication needs both an approved post and a verified official API account.</p>
 
-      <div className="lifecycle-tabs">
-      <SegmentedTabs
-        active={selectedView.id}
-        onChange={setActiveView}
-        ariaLabel="Post lifecycle"
-        items={views.map((view) => ({ id: view.id, label: view.label, count: view.count, tone: view.tone }))}
-      />
+      {error && <Notice tone="warning" title="Posts could not refresh">Showing the last loaded status. <button type="button" onClick={() => refetch()} className="font-semibold underline">Refresh Posts</button></Notice>}
+      {unknownCount > 0 && (
+        <Notice tone="warning" title={unknownCount === 1 ? '1 attempt has an unknown outcome' : `${unknownCount} attempts have unknown outcomes`}>
+          Check the original outcome before taking further action. Do not retry an uncertain send.
+          <div className="mt-3">
+            <button type="button" className="action-button" onClick={() => { setActiveView('attention'); requestJump(count => count + 1) }}>
+              Review unknown {unknownCount === 1 ? 'attempt' : 'attempts'}
+            </button>
+          </div>
+        </Notice>
+      )}
+
+      <div className="lifecycle-tabs overflow-x-auto pb-1">
+        <SegmentedTabs
+          active={selectedView.id}
+          onChange={setActiveView}
+          ariaLabel="Post lifecycle"
+          items={views.map((view) => ({ id: view.id, label: view.label, count: view.count, tone: view.tone }))}
+        />
       </div>
 
-
-
       {visibleSections.length === 0 ? (
-        <Notice tone="neutral" title="Nothing here">Nothing is in this lifecycle view right now.</Notice>
+        <Notice tone="neutral" title={`No items in ${selectedView.label}`}>Choose another view above or go to <a href="#/discover" className="font-semibold underline">Discover</a> for a new source.</Notice>
       ) : visibleSections.map((section) => (
-        <section key={section.id}>
+        <section key={section.id} aria-labelledby={`post-section-${section.id}`}>
           <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
             <div>
-              <h3 className="text-lg font-semibold text-slate-900">{section.title}</h3>
+              <h2 id={`post-section-${section.id}`} ref={section.id === 'unresolved' ? unresolvedHeading : undefined} tabIndex={section.id === 'unresolved' ? -1 : undefined} className="text-lg font-semibold text-slate-900">{section.title}</h2>
               <p className="mt-0.5 text-sm text-slate-600">{section.note}</p>
             </div>
             {selectedView.sections.length > 1 && <span className="text-xs tabular-nums text-slate-500">{section.items.length}</span>}

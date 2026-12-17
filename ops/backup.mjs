@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { backup, DatabaseSync } from 'node:sqlite';
-import { chmod, copyFile, lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,7 @@ const stateFiles = ['.env', '.x-web-owner-password', '.automation-state.json', '
 const allowed = name => name === '.x-research.sqlite' || stateFiles.includes(name) || name === '.secrets/ai-secrets.json' || (name.startsWith('.x-media/') && name.length > 9);
 const safe = name => typeof name === 'string' && !path.isAbsolute(name) && !name.split('/').some(p => !p || p === '.' || p === '..') && !name.includes('\\') && allowed(name);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const matchesEntry = (bytes, entry) => bytes.length === entry.size && digest(bytes) === entry.sha256;
 async function present(file) {
   try { return await lstat(file); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
@@ -82,18 +83,74 @@ export async function verifyBackup(directory) {
     if (!safe(entry.path) || expected.has(entry.path)) throw new Error('Unsafe or duplicate manifest path');
     expected.add(entry.path);
     const bytes = await readFile(path.join(directory, entry.path));
-    if (bytes.length !== entry.size || digest(bytes) !== entry.sha256) throw new Error(`Checksum mismatch: ${entry.path}`);
+    if (!matchesEntry(bytes, entry)) throw new Error(`Checksum mismatch: ${entry.path}`);
   }
   if (!expected.has('.x-research.sqlite') || actual.length !== expected.size || actual.some(name => !expected.has(name))) throw new Error('Backup inventory mismatch');
   await integrity(path.join(directory, '.x-research.sqlite'));
   return manifest;
 }
+function restoreDraftMediaPaths(dbFile, entries) {
+  const db = new DatabaseSync(dbFile);
+  const result = { relocatedDraftMedia: 0, unresolvedDraftMedia: 0 };
+  try {
+    const table = db.prepare("SELECT type FROM sqlite_schema WHERE name = 'drafts' AND type = 'table'").get();
+    if (!table) return result;
+    const columns = new Set(db.prepare('PRAGMA table_info(drafts)').all().map(row => row.name));
+    if (!columns.has('id') || !columns.has('editor_json')) return result;
+    const mediaByPath = new Map(entries.filter(entry => entry.path.startsWith('.x-media/'))
+      .map(entry => [entry.path, entry]));
+    const update = db.prepare('UPDATE drafts SET editor_json = ? WHERE id = ?');
+    const rows = db.prepare('SELECT id, editor_json FROM drafts').all();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of rows) {
+        let editor;
+        try { editor = JSON.parse(row.editor_json); } catch { continue; }
+        const attachment = editor?.media?.attachment;
+        if (!attachment?.localPath) continue;
+        const portable = typeof attachment.localPath === 'string'
+          ? attachment.localPath.replaceAll('\\', '/').match(/(?:^|\/)(\.x-media\/[^/]+)$/)?.[1]
+          : null;
+        const name = portable?.slice('.x-media/'.length);
+        const entry = mediaByPath.get(portable);
+        // Rebind only server-named, digest-bound attachments. Do not modify approvals or history.
+        if (!Number.isSafeInteger(row.id) || !name?.startsWith(`draft-${row.id}-`)
+            || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.(?:jpg|png|webp|gif)$/i.test(name.slice(`draft-${row.id}-`.length))
+            || !entry || attachment.sha256 !== entry.sha256 || attachment.size !== entry.size) {
+          result.unresolvedDraftMedia++;
+          continue;
+        }
+        if (portable !== attachment.localPath) {
+          attachment.localPath = portable;
+          update.run(JSON.stringify(editor), row.id);
+          result.relocatedDraftMedia++;
+        }
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    return result;
+  } finally { db.close(); }
+}
 export async function restoreBackup(directory, destination) {
+  directory = path.resolve(directory); destination = path.resolve(destination);
   const manifest = await verifyBackup(directory);
-  await emptyDirectory(path.resolve(destination));
-  for (const entry of manifest.files) await copyPrivate(path.join(directory, entry.path), path.join(destination, entry.path));
-  await integrity(path.join(destination, '.x-research.sqlite'));
-  return { restoredFiles: manifest.files.length, destination: path.resolve(destination) };
+  const archiveRoot = await realpath(directory);
+  const newPath = path.join(await realpath(path.dirname(destination)), path.basename(destination));
+  if (newPath === archiveRoot || newPath.startsWith(archiveRoot + path.sep)) throw new Error('Restore must be outside the backup directory');
+  destination = newPath;
+  await emptyDirectory(destination);
+  for (const entry of manifest.files) {
+    const restored = path.join(destination, entry.path);
+    await copyPrivate(path.join(directory, entry.path), restored);
+    if (!matchesEntry(await readFile(restored), entry)) throw new Error(`Restored checksum mismatch: ${entry.path}`);
+  }
+  const dbFile = path.join(destination, '.x-research.sqlite');
+  const draftMedia = restoreDraftMediaPaths(dbFile, manifest.files);
+  await integrity(dbFile);
+  return { restoredFiles: manifest.files.length, destination, ...draftMedia };
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [command, source, destination, secretsFile] = process.argv.slice(2);

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useDraftEditor, useQueueAction } from '../../api/client'
+import { ApiError, useDraftEditor, useQueueAction } from '../../api/client'
 import {
   Badge,
   Disclosure,
@@ -9,20 +9,29 @@ import {
   Pending,
   formatDateTime,
 } from '../../components/primitives'
+import { ApprovalInterruptionNotice } from './ApprovalInterruptionNotice'
 import { DraftEditor } from './DraftEditor'
 import { GrowthFitPanel } from './GrowthFitPanel'
+import { approvalInterruption, backgroundPublicationCopy, savedReviewUnits } from './postReviewView'
 
 export function DraftPage({ draftId }: { draftId: number }) {
   const [editorBlocked, setEditorBlocked] = useState(false)
-  const { data, isLoading, error, refetch } = useDraftEditor(Number.isFinite(draftId) ? draftId : null)
+  const { data, isLoading, isFetching, error, refetch } = useDraftEditor(Number.isFinite(draftId) ? draftId : null)
   const review = useQueueAction('review')
-  const approve = useQueueAction('approve')
+  const approve = useQueueAction<{ key: string; reviewRevision: string }>('approve')
+  const approvalErrorCode = approve.error instanceof ApiError ? approve.error.code : undefined
+  const interruption = approvalInterruption(approvalErrorCode)
+
+  async function checkLatestDraft() {
+    const latest = await refetch()
+    if (latest.isSuccess) approve.reset()
+  }
 
   if (isLoading) {
     return <Loading message="Loading draft..." />
   }
 
-  if (error) {
+  if (error && !data) {
     return <Error message={error.message} onRetry={() => refetch()} />
   }
 
@@ -30,9 +39,11 @@ export function DraftPage({ draftId }: { draftId: number }) {
     return <Error message="That draft is no longer available." />
   }
 
-  const { flags, schedule, queueItem } = data
+  const { flags, schedule, queueItem, reviewRevision, backgroundPublication } = data
+  const background = backgroundPublicationCopy(backgroundPublication)
   const isReply = flags.engagementReply
-  const actionError = (review.isError && review.error.message) || (approve.isError && approve.error.message) || null
+  const actionError = (review.isError && review.error.message) || (!interruption && approve.isError && approve.error.message) || null
+  const savedUnits = savedReviewUnits(data.draft.body, data.draft.threadParts || [], data.pipeline)
 
   return (
     <div className="mx-auto max-w-[1040px] space-y-6">
@@ -53,10 +64,12 @@ export function DraftPage({ draftId }: { draftId: number }) {
         <div className="mt-5"><DraftEditor key={data.draft.id} data={data} blocked={review.isPending || approve.isPending} onStateChange={setEditorBlocked} /></div>
 
         <div className="mt-6 space-y-3 border-t border-slate-100 pt-5">
+          {error && <Notice tone="warning" title="Could not check the latest draft">The editor is showing the last loaded version. <button type="button" onClick={checkLatestDraft} className="font-semibold underline">Refresh draft</button></Notice>}
           {editorBlocked && <Notice tone="warning" title="Save changes before review">Finish saving the editor changes before checking readiness or approving the saved text.</Notice>}
+          <ApprovalInterruptionNotice code={approvalErrorCode} refreshing={isFetching} disabled={editorBlocked} onRefresh={checkLatestDraft} />
           {flags.canApproveReply && (
             <Notice tone="success" title="Ready for exact-reply approval">
-              Use the conversation view to freeze this text for the browser-agent execution lane.
+              Use the conversation view to approve this exact text and reply target without sending anything.
               {queueItem && (
                 <a href={`#/conversations/${encodeURIComponent(queueItem.candidateKey)}`} className="mt-2 inline-block text-sm font-semibold text-indigo-700 underline">Go to conversation →</a>
               )}
@@ -65,18 +78,21 @@ export function DraftPage({ draftId }: { draftId: number }) {
 
           {flags.approvedReplyReadyForBrowser && (
             <Notice tone="success" title="Approved — not sent yet">
-              The exact text is frozen for the persistent Growth Operator; browser execution will claim it only when the live target is ready.
+              The approval records the exact reply text and target. It has not been sent.
               {queueItem && (
                 <a href={`#/conversations/${encodeURIComponent(queueItem.candidateKey)}`} className="mt-2 inline-block text-sm font-semibold text-indigo-700 underline">Go to conversation →</a>
               )}
             </Notice>
           )}
 
+          {flags.replyApprovalNeedsReview && (
+            <Notice tone="warning" title="Review this reply again">The previous approval does not match the current text and target. Check readiness to review it again.</Notice>
+          )}
           {flags.canReview && (
             <div>
               <button
                 onClick={() => review.mutate({ key: data.candidate.key })}
-                disabled={editorBlocked || review.isPending || approve.isPending}
+                disabled={editorBlocked || isFetching || review.isPending || approve.isPending || Boolean(interruption)}
                 className="action-button" data-variant="secondary"
               >
                 {review.isPending ? 'Checking…' : queueItem?.status === 'needs_review' ? 'Recheck readiness' : 'Check readiness'}
@@ -85,23 +101,41 @@ export function DraftPage({ draftId }: { draftId: number }) {
             </div>
           )}
 
-          {flags.canApprove && (
-            <div className="operator-surface p-4" data-tone="success">
-              {approve.isPending ? (
-                <Pending label="Approving…" />
-              ) : (
+          {flags.canApprove && reviewRevision && (
+            <section aria-labelledby="exact-approval-title" className="operator-surface space-y-3 p-4" data-tone="success">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h2 id="exact-approval-title" className="text-base font-semibold text-slate-900">Approve the saved version</h2>
+                  <p id="exact-approval-help" className="mt-1 text-sm text-slate-600">Approval records this exact text and any attached media. It does not publish now.</p>
+                </div>
+                <Badge tone={background.tone}>{background.label}</Badge>
+              </div>
+              <p className="text-sm text-slate-600">{background.detail}</p>
+              <Disclosure summary={data.pipeline === 'thread' ? 'Review saved thread parts' : 'Review saved text'} defaultOpen>
+                <ol className="space-y-2">
+                  {savedUnits.map((text, index) => (
+                    <li key={index} className="break-words rounded-md border border-slate-200 bg-white p-3 text-sm text-slate-800">
+                      {data.pipeline === 'thread' && <div className="mb-1 text-xs font-semibold text-slate-500">Part {index + 1}</div>}
+                      <p className="whitespace-pre-wrap">{text}</p>
+                    </li>
+                  ))}
+                </ol>
+                {data.pipeline === 'quote' && data.candidate.url && (
+                  <a href={data.candidate.url} target="_blank" rel="noopener noreferrer" className="mt-2 inline-block text-sm font-semibold underline">Review the quoted source ↗</a>
+                )}
+              </Disclosure>
+              {approve.isPending ? <Pending label="Approving the saved version…" /> : (
                 <button
-                  disabled={editorBlocked || review.isPending}
-                  onClick={() => approve.mutate({ key: data.candidate.key })}
+                  type="button"
+                  disabled={editorBlocked || isFetching || Boolean(error) || review.isPending || Boolean(interruption)}
+                  onClick={() => approve.mutate({ key: data.candidate.key, reviewRevision })}
+                  aria-describedby="exact-approval-help"
                   className="action-button" data-variant="success"
                 >
-                  Approve for publishing
+                  Approve saved version
                 </button>
               )}
-              <div className="mt-1 text-xs text-slate-600">
-                Approval is not publication. {data.schedule?.automation ? 'Automation may publish it at the planned time.' : 'Automation is off; nothing is auto-published.'}
-              </div>
-            </div>
+            </section>
           )}
 
           {flags.approvedMainFeed && (
@@ -124,7 +158,9 @@ export function DraftPage({ draftId }: { draftId: number }) {
           )}
 
           {queueItem?.publishError && (
-            <Notice tone="danger" title="A publishing attempt failed">{queueItem.publishError} The item remains inspectable for a human decision.</Notice>
+            <Notice tone={queueItem.status === 'unresolved' ? 'warning' : 'danger'} title={queueItem.status === 'unresolved' ? 'Recorded attempt details' : 'Publication did not complete'}>
+              {queueItem.publishError}
+            </Notice>
           )}
         </div>
 
@@ -132,7 +168,7 @@ export function DraftPage({ draftId }: { draftId: number }) {
           <Disclosure summary="Publishing plan details" defaultOpen>
             <div className="text-sm text-slate-700">
               Recommended: {schedule.recommendedAt == null ? 'not ready yet' : formatDateTime(schedule.recommendedAt)}
-              {schedule.manualOnly ? ' · repost via browser-agent or manual action' : ''}
+              {schedule.manualOnly ? ' · manual repost' : ''}
               {schedule.scheduleSource === 'human' ? ' · you chose this time' : ''}
             </div>
             <div className="mt-1 text-xs text-slate-500">{schedule.reason}</div>

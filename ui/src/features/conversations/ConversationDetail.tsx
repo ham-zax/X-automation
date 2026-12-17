@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useConversationAction, useConversationDetail } from '../../api/client'
+import { ApiError, useConversationAction, useConversationDetail } from '../../api/client'
 import {
   Badge,
   Disclosure,
@@ -11,24 +11,33 @@ import {
   formatDateTime,
 } from '../../components/primitives'
 import { navigate } from '../../router'
+import { ApprovalInterruptionNotice } from '../create/ApprovalInterruptionNotice'
 import { DraftEditor } from '../create/DraftEditor'
+import { approvalInterruption } from '../create/postReviewView'
 import { GrowthFitPanel } from '../create/GrowthFitPanel'
 import { autonomousLabel, autonomousTone } from './autonomousView'
 
 export function ConversationDetail({ candidateKey }: { candidateKey: string }) {
   const [editorBlocked, setEditorBlocked] = useState(false)
-  const { data, isLoading, error, refetch } = useConversationDetail(candidateKey)
+  const { data, isLoading, isFetching, error, refetch } = useConversationDetail(candidateKey)
   const draftAction = useConversationAction('draft', candidateKey)
   const reviewAction = useConversationAction('review', candidateKey)
-  const approveAction = useConversationAction('approve', candidateKey)
+  const approveAction = useConversationAction<{ reviewRevision: string }>('approve', candidateKey)
   const resolveAction = useConversationAction('resolve', candidateKey)
   const quoteAction = useConversationAction('quote', candidateKey)
+  const approvalErrorCode = approveAction.error instanceof ApiError ? approveAction.error.code : undefined
+  const interruption = approvalInterruption(approvalErrorCode)
+
+  async function checkLatestReply() {
+    const latest = await refetch()
+    if (latest.isSuccess) approveAction.reset()
+  }
 
   if (isLoading) {
     return <Loading message="Loading conversation..." />
   }
 
-  if (error) {
+  if (error && !data) {
     return <Error message={error.message} onRetry={() => refetch()} />
   }
 
@@ -37,12 +46,13 @@ export function ConversationDetail({ candidateKey }: { candidateKey: string }) {
   }
 
   const editor = data.editor
+  const reviewRevision = editor?.reviewRevision
   const canApproveReply = data.flags.canApproveReply
-  const approvedForBrowser = data.flags.approved && !data.health.constrained
+  const approvedReply = data.flags.approved && !data.health.constrained
   const actionError =
     (draftAction.isError && draftAction.error.message)
     || (reviewAction.isError && reviewAction.error.message)
-    || (approveAction.isError && approveAction.error.message)
+    || (!interruption && approveAction.isError && approveAction.error.message)
     || (resolveAction.isError && resolveAction.error.message)
     || (quoteAction.isError && quoteAction.error.message)
     || null
@@ -165,11 +175,14 @@ export function ConversationDetail({ candidateKey }: { candidateKey: string }) {
 
           <div className="mt-6 space-y-3 border-t border-slate-100 pt-5">
           {editorBlocked && <Notice tone="warning" title="Save changes before review">Finish saving the editor changes before checking readiness or approving the saved text.</Notice>}
+            {editor.flags.replyApprovalNeedsReview && (
+              <Notice tone="warning" title="Review this reply again">The previous approval does not match the current text and target. Check readiness to review it again.</Notice>
+            )}
             {editor.flags.canReview && (
               <div>
                 <button
                   onClick={() => reviewAction.mutate({})}
-                  disabled={editorBlocked || reviewAction.isPending || approveAction.isPending}
+                  disabled={editorBlocked || reviewAction.isPending || approveAction.isPending || isFetching || Boolean(interruption)}
                   className="action-button" data-variant="secondary"
                 >
                   {reviewAction.isPending ? 'Checking…' : editor.queueItem?.status === 'needs_review' ? 'Recheck readiness' : 'Check readiness'}
@@ -178,30 +191,32 @@ export function ConversationDetail({ candidateKey }: { candidateKey: string }) {
               </div>
             )}
 
-            {canApproveReply && (
-              <div className="operator-surface p-4" data-tone="success">
-                {approvePending ? (
-                  <Pending label="Approving the exact reply…" />
-                ) : (
+            {error && <Notice tone="warning" title="Could not check the latest reply">The editor is showing the last loaded text. <button type="button" onClick={checkLatestReply} className="font-semibold underline">Refresh reply</button></Notice>}
+            <ApprovalInterruptionNotice code={approvalErrorCode} refreshing={isFetching} disabled={editorBlocked} onRefresh={checkLatestReply} />
+            {canApproveReply && reviewRevision && (
+              <section aria-labelledby="reply-review-title" className="operator-surface space-y-3 p-4" data-tone="success">
+                <h3 id="reply-review-title" className="text-base font-semibold text-slate-900">Approve reply to @{data.targetUsername}</h3>
+                <p id="reply-approval-help" className="text-sm text-slate-600">This records the saved text and reply target. It does not send the reply.</p>
+                <Disclosure summary="Review saved reply text" defaultOpen>
+                  <p className="whitespace-pre-wrap break-words rounded-md border border-slate-200 bg-white p-3 text-sm text-slate-800">{editor.draft.body}</p>
+                </Disclosure>
+                {approvePending ? <Pending label="Approving the saved reply…" /> : (
                   <button
-                    disabled={editorBlocked || reviewAction.isPending}
-                  onClick={() => approveAction.mutate({})}
+                    type="button"
+                    disabled={editorBlocked || reviewAction.isPending || isFetching || Boolean(error) || Boolean(interruption)}
+                    onClick={() => approveAction.mutate({ reviewRevision })}
+                    aria-describedby="reply-approval-help"
                     className="action-button" data-variant="success"
                   >
-                    Approve exact reply
+                    Approve saved reply
                   </button>
                 )}
-                <div className="mt-1 text-xs text-emerald-900">
-                  This freezes the exact reply for the browser-agent lane. The web server does not click X; the persistent Growth Operator must inspect the target, claim this exact reply, send once, and verify the parent/text before reconciliation.
-                </div>
-              </div>
+              </section>
             )}
 
-            {approvedForBrowser && (
-              <Notice tone="success" title="Approved for browser execution"><span className="text-xs">The exact text is frozen. A persistent Growth Operator can now inspect the live target and atomically claim it with <code>browser-reply-claim</code> immediately before the X action.</span></Notice>
+            {approvedReply && (
+              <Notice tone="success" title="Approved, not sent">The exact reply and target are recorded. The approval did not send anything to X.</Notice>
             )}
-
-            {approveAction.isSuccess && <Notice tone="success" title="Reply approved">It is ready for the browser-agent execution lane; no X mutation happened in the web server.</Notice>}
           </div>
         </section>
       ) : draftAction.isPending ? (

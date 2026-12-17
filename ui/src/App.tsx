@@ -116,7 +116,7 @@ function Shell() {
       <header className="workspace-topbar">
         <div className="workspace-location"><span>Workspace</span><span aria-hidden="true">/</span><strong>{sectionLabel}</strong></div>
         <div className="workspace-utilities">
-          <div className="workspace-account"><strong>Hamza</strong> · @ham_zax</div>
+          <div className="workspace-account">Owner workspace</div>
           <button
             type="button"
             className="app-utility-link"

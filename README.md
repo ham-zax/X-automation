@@ -1,6 +1,6 @@
 # X Network Growth & Publishing System
 
-Local Node.js human+AI operating system for `@ham_zax`. The runtime discovers software-development signals across the active Growth Focus, selects and persists purpose/mode/affect/depth before writing, loads a versioned experimental Hamza model, stores research and evolving stance history in SQLite, maintains relationship/health intelligence, realizes behavior-aware drafts, measures fixed-window outcomes, and proposes bounded learned strategy rules. X mutation is transport-gated: the background Node daemon is official-X-API-only, while a persistent Growth Operator may execute already-authorized work through the browser-agent lane and then reconcile the verified public result through Growth OS.
+Local Node.js human+AI operating system for `@ham_zax`. The runtime discovers software-development signals across the active Growth Focus, selects and persists purpose/mode/affect/depth before writing, loads a versioned experimental Hamza model, stores research and evolving stance history in SQLite, maintains relationship/health intelligence, realizes behavior-aware drafts, measures fixed-window outcomes, and proposes bounded learned strategy rules. Keep live actions disabled during development and recovery. Use the official X API for supported automated writes, and keep unsupported actions in the review queue for the operator.
 
 ## Components
 
@@ -19,7 +19,7 @@ Local Node.js human+AI operating system for `@ham_zax`. The runtime discovers so
 - `scheduler.js` — pure main-feed eligibility, priority, urgency/expiry, coverage spacing, semantic conflict, explicit human override, and deterministic ranking; timing assumptions stay labeled `EMPIRICAL_VARIABLE`.
 - `experiments.js` — pure experiment definition/population validation, attribution-confidence semantics, normalized content/network cohorts, InteractionYield context, and cautious evidence states.
 - `learning.js` — pure learned-strategy qualification, bounded adjustment, matching/application, lifecycle transition, and stale/reversal/mechanism-review logic.
-- `agent_bridge.js` — stable JSON-in/JSON-out interface for editorial planning, AI configuration, workflow/health/relationship/measurement/experiment/learning reads and bounded writes. Explicit one-shot confirmations remain available, while a running Growth Operator delegation can authorize selected local strategy/experiment operations without repeated confirmation; the bridge itself still does not publish main-feed content.
+- `agent_bridge.js` — stable JSON-in/JSON-out interface for editorial planning, AI configuration, workflow/health/relationship/measurement/experiment/learning reads and bounded writes. A running Growth Operator delegation can authorize selected local strategy and experiment operations. Bridge access is not publication approval: actions must stay within the persisted permission, exact reviewed content, and supported transport.
 - `dashboard.js` — web server/static owner for the migrated React workspace plus legacy Bootstrap diagnostic surfaces; Today includes the AI Editorial Plan, Advanced includes AI Settings, and Results exposes observational editorial outcomes alongside Account Health, Engage Next, scheduling, Relationships, Audience, Experiments, and bounded Learned Strategy.
 - `automation.js` — captures due publication measurements, refreshes canonical sources and Engage Next, optionally recomputes an advisory editorial plan, and scheduler-ranks approved main-feed work. It claims a due item only when the selected route is supported by the configured official API transport.
 
@@ -54,11 +54,11 @@ Phase 1A is implemented: sources entering the workflow get a persistent Triage q
 
 Phase 1B Relationship Intelligence is also implemented: raw `audience_profiles` observations refresh separate strategic `relationship_profiles`; append-only `relationship_events` materialize counters/stages; TargetScore exposes its component breakdown and missing evidence; the dashboard and agent bridge provide read-only relationship inspection.
 
-Phase 1C Engage Next is implemented for discovery, evaluation, drafting, and measurement. Dry-run autonomous reply evaluation remains available. Live delegated replies may be executed by the persistent Growth Operator through its browser-agent lane when the persisted autonomous-reply grant, exact text/target gates, health state, and live context all permit the send. The background Node daemon does not inherit that browser authority.
+Phase 1C Engage Next is implemented for discovery, evaluation, drafting, and measurement. Dry-run reply evaluation remains available. Keep drafts for manual review when an action has no supported official transport.
 
-Phase 2 Content Quality is implemented across manual and delegated authority paths: routed text formats persist behavior/persona provenance, text/thread parts, and editor/gate metadata; agents retrieve `writer-packet` and persist allow-listed structured output; approval recomputes purpose/provenance/clarity gates regardless of authority source. Operator-attached local media remains unsupported by the background official-API transport, but the persistent browser lane now grants the exact claimed attachment a temporary `browser-fast` approved-artifact name and removes that allowlist entry after verified reconciliation.
+Phase 2 Content Quality is implemented across manual and delegated authority paths: routed text formats persist behavior/persona provenance, text/thread parts, and editor/gate metadata; agents retrieve `writer-packet` and persist allow-listed structured output; approval recomputes purpose/provenance/clarity gates regardless of authority source. Operator-attached local media remains unsupported by the official-API transport and must not trigger a transport fallback.
 
-Phase 3 Main-feed Distribution is implemented: approved main-feed queue rows, not compatibility `draft.status=ready` FIFO, are publication authority; approval may come from the ordinary owner lane or delegated mission-agent lane. The scheduler explains urgency/expiry/coverage/semantic timing for Original/Quote/Thread/Repost. `AUTO_POST=true` requests background-daemon publication, and that daemon claims a row only when its official X API user-context transport supports the specific route. Separately, a persistent Growth Operator may atomically claim and execute an already-authorized Original/Quote/Thread/Repost through its browser-agent lane, verify the exact rendered action/structure, and reconcile it through Growth OS. Native Repost therefore remains rare by strategy, not manual-only by transport.
+Phase 3 Main-feed Distribution is implemented: approved main-feed queue rows, not compatibility `draft.status=ready` FIFO, are publication authority. The scheduler explains urgency, expiry, coverage, and semantic timing for Original/Quote/Thread/Repost. `AUTO_POST=true` requests automated publication; the scheduler claims a row only when the official X API user-context transport supports the specific route. A supported route is not permission to publish unapproved or changed content.
 
 Phase 1D Account Health is implemented: append-only observed health/visibility evidence retains provenance; `health.js` derives HEALTHY/WATCH/CONSTRAINED plus SaturationPressure, reply repetition, Network Quality, and InteractionYield; the dashboard/bridge expose the structured diagnostics; Under the Hood is recorded only when observable; WATCH changes warnings/priority only, while supported hard evidence blocks explicit engagement send.
 
@@ -78,7 +78,7 @@ Phase 6 is implemented: canonical X/GitHub/HN source snapshots feed a source-con
 
 ## Setup
 
-Copy the non-secret settings you want from `.env.example` into `.env`. `AUTH_TOKEN` may support authenticated browser reads/session checks. Automated main-feed mutation requires an OAuth user access token in `X_API_ACCESS_TOKEN` with `tweet.read`, `tweet.write`, and `users.read`; add `offline.access` to your OAuth flow if you need refresh tokens.
+Copy the non-secret settings you want from `.env.example` into `.env`. `AUTH_TOKEN` may support authenticated browser reads/session checks. The official write transport requires an OAuth user access token in `X_API_ACCESS_TOKEN` with `tweet.read`, `tweet.write`, and `users.read`, as well as the intended `X_ACCOUNT` handle and stable numeric `X_ACCOUNT_ID`. Set the expected identity from an independently verified owner account, not from an unverified token. The transport checks the token's account before writing. Add `offline.access` to your OAuth flow if you need refresh tokens.
 
 ```bash
 npm run browser:check
@@ -129,7 +129,7 @@ node post_thread.js --dry-run "preview only"
 npm run browser:check
 ```
 
-The background Node daemon does not script the x.com UI; its main-feed write path uses `POST https://api.x.com/2/tweets` only when `X_API_ACCESS_TOKEN` is configured. Separately, the persistent Growth Operator may execute already-authorized work through the browser-agent lane (`browser-fast` first, `agent-browser` CLI fallback) and reconcile the verified public result through Growth OS. Unknown consequential results are non-retryable until reconciled.
+The main-feed write path uses the official X API. Treat missing credentials, unsupported routes, and identity mismatches as blockers, not reasons to switch to a browser. Unknown consequential results are non-retryable until reconciled.
 
 ## Automation
 
@@ -150,10 +150,11 @@ POLL_MINUTES=30
 AUTO_POST=false
 AUTO_EDITORIAL_PLAN_REFRESH=false
 X_API_ACCESS_TOKEN=
+X_ACCOUNT_ID=
 X_API_ENTERPRISE_QUOTE=false
 ```
 
-Automation checks due measurements, refreshes canonical X/GitHub/HN sources and Engage Next, and may recompute the advisory editorial plan. `AUTO_POST=false` previews only. `AUTO_POST=true` still does not create transport capability: without `X_API_ACCESS_TOKEN`, due work remains approved and unclaimed. With the token present, automation chooses the highest-ranked scheduler-eligible item that the X API transport can actually publish, authorizes the exact approved snapshot, atomically claims it, and then calls the official API. Quote is skipped unless Enterprise capability is explicitly enabled, and local media remains unsupported rather than silently switching transport.
+Automation checks due measurements, refreshes canonical X/GitHub/HN sources and Engage Next, and may recompute the advisory editorial plan. `AUTO_POST=false` previews only. `AUTO_POST=true` still does not create transport capability: without the token and configured owner identity, due work remains unclaimed. When the route and owner match, automation can authorize the exact approved snapshot, atomically claim it, and use the official API. Quote is skipped unless Enterprise capability is explicitly enabled, and local media remains unsupported rather than silently switching transport.
 
 ## Web preview
 
@@ -226,4 +227,4 @@ When you manually give the agent an X post, it should inspect the exact source, 
 
 ## Important limitation
 
-Authenticated browser/private-web access remains dependent on X's live web application, so discovery, analytics, profile reads, browser-agent publication, and reconciliation can break when X changes its UI. The background Node daemon does **not** use browser mutation and remains official-X-API-only. The persistent Growth Operator has a separate browser-agent execution lane: prefer the harness-owned MCP `browser-fast` surface, use `browser-devtools` for diagnostics, fall back to the WebHarness-bundled Agent Browser CLI in a named session when Local/MCP is unavailable, and use the global `agent-browser` CLI only as a secondary fallback. The legacy repository xactions writer remains disabled because its reply-target integrity previously failed verification. Browser execution never creates approval; exact repository authority, target/content gates, one-shot send semantics, structural verification, and Growth OS reconciliation remain required.
+Authenticated browser reads depend on X's live web application and can break when its UI changes. Browser diagnostics and imported observations are read-only and do not create approval or prove that this system dispatched a write. Keep publication evidence bound to the exact reviewed action, and leave ambiguous outcomes unresolved rather than retrying them.

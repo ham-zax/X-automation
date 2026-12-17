@@ -1,5 +1,3 @@
-import { whBrowserTransport } from './ops/browser_publish_transport.js';
-
 export const ACT_ACTIONS = Object.freeze(['reply', 'quote', 'original']);
 export const ACT_MAX_TEXT_LEN = 280;
 const TWEET_ID_RE = /^\d{5,25}$/;
@@ -16,7 +14,6 @@ const CREATE_TWEET_SCAN_GAP_MS = 1500;
 const MAX_SCAN_PAGES = 20;
 const MAX_SCAN_IGNORED = 10;
 const NETWORK_LINE_RE = /^reqid=(\d+)\s+(\S+)\s+(\S+)/gm;
-const TRUNCATED_CREATE_TWEET_ID_RE = /"create_tweet"\s*:\s*\{\s*"tweet_results"\s*:\s*\{\s*"result"\s*:\s*\{\s*(?:"__typename"\s*:\s*"Tweet"\s*,\s*)?"rest_id"\s*:\s*"(\d+)"/;
 const FRESHNESS_SLACK_MS = 120000;
 const REQUEST_BODY_PATHS = [['request', 'postData'], ['request', 'body'], ['requestBody'], ['request_body'], ['postData']];
 const RESPONSE_BODY_PATHS = [['response', 'body'], ['responseBody'], ['response_body'], ['body']];
@@ -485,13 +482,8 @@ function judgeCreateTweet(detail, expectation, isFresh) {
   const bodies = networkBodies(detail);
   const request = bodyAt(bodies, REQUEST_BODY_PATHS);
   if (!createTweetRequestMatches(request, expectation)) return { kind: 'ignore', why: request ? 'request_mismatch' : 'unparsed_request' };
-  const responseValue = firstBodyValue(bodies, RESPONSE_BODY_PATHS);
-  const response = parseBodyValue(responseValue);
-  if (!response) {
-    // Oversized responses are cut mid-JSON; trust only the id anchored to the create_tweet result.
-    const truncatedId = (String(responseValue || '').match(TRUNCATED_CREATE_TWEET_ID_RE) || [])[1] || '';
-    return isFresh(truncatedId) ? { kind: 'published', restId: truncatedId } : { kind: 'ignore', why: truncatedId ? 'stale_id' : 'no_id' };
-  }
+  const response = parseBodyValue(firstBodyValue(bodies, RESPONSE_BODY_PATHS));
+  if (!response) return { kind: 'ignore', why: 'incomplete_response' };
   const restId = String(response?.data?.create_tweet?.tweet_results?.result?.rest_id || '').trim();
   if (TWEET_ID_RE.test(restId)) return isFresh(restId) ? { kind: 'published', restId } : { kind: 'ignore', why: 'stale_id' };
   const errors = Array.isArray(response?.errors) ? response.errors : [];
@@ -625,7 +617,7 @@ async function runComposerSend({ intentUrl, expectedText, action, targetAuthor =
       }
     } catch {
       scan.errors += 1;
-      // fall through to the next round, then the toast fallback
+      // Fall through to the next read; missing evidence cannot confirm a send.
     }
     return null;
   };
@@ -658,12 +650,8 @@ async function runComposerSend({ intentUrl, expectedText, action, targetAuthor =
   }
   const after = await env.observe(tab, 'full');
   const afterSnapshot = snapshotText(after);
-  const selfStatusRe = new RegExp(`https://x\\.com/${escapeRegExp(accountHandle())}/status/(\\d+)`, 'gi');
-  for (const match of afterSnapshot.matchAll(selfStatusRe)) {
-    if (match[1] !== expectation.targetTweetId && isFresh(match[1])) {
-      return published('toast_view_link', { outputTweetId: match[1], outputUrl: match[0], intentUrl, scan }, tab);
-    }
-  }
+  // An account's recent URL in a snapshot could belong to a different send.
+  // A toast is a clue for manual reconciliation, not exact publication evidence.
   if (/your post was sent|posted/i.test(afterSnapshot)) {
     return unresolved('sent_toast_without_link', { snapshotExcerpt: afterSnapshot.slice(0, 800), scan }, tab);
   }
@@ -671,12 +659,17 @@ async function runComposerSend({ intentUrl, expectedText, action, targetAuthor =
 }
 
 export async function driveBrowserSend(input, deps = {}) {
+  // Retained for replay of dependency-injected fixtures. This module has no
+  // default live browser adapter and never selects one.
+  if (typeof deps.observe !== 'function' || typeof deps.execute !== 'function') {
+    return notSent('direct_browser_publication_disabled', 'mutation_not_dispatched', 'No live direct browser transport is available.', null);
+  }
   const env = {
-    observe: deps.observe || whBrowserTransport.observe,
-    execute: deps.execute || whBrowserTransport.execute,
-    listPages: deps.listPages || whBrowserTransport.listPages,
-    listNetwork: deps.listNetwork || whBrowserTransport.listNetwork,
-    getNetwork: deps.getNetwork || whBrowserTransport.getNetwork,
+    observe: deps.observe,
+    execute: deps.execute,
+    listPages: deps.listPages || (async () => ({ raw: '' })),
+    listNetwork: deps.listNetwork || (async () => ({ requests: [] })),
+    getNetwork: deps.getNetwork || (async () => null),
     sleep: deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
     beforeClick: deps.beforeClick || (() => {}),
     now: deps.now || Date.now,

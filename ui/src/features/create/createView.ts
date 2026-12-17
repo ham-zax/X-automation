@@ -20,7 +20,7 @@ function selectSections<T extends PostSectionLike>(sections: T[], ids: string[])
 
 export function buildPostViews<T extends PostSectionLike>(sections: T[]): PostView<T>[] {
   const definitions = [
-    { id: 'attention', label: 'Attention', tone: 'warning', sectionIds: ['needsReview', 'approved', 'failed'] },
+    { id: 'attention', label: 'Attention', tone: 'warning', sectionIds: ['unresolved', 'needsReview', 'approved', 'failed'] },
     { id: 'sources', label: 'Sources', tone: 'info', sectionIds: ['ideas', 'research', 'onHold'] },
     { id: 'drafts', label: 'Drafts', tone: 'ai', sectionIds: ['drafting'] },
     { id: 'review', label: 'Review', tone: 'warning', sectionIds: ['needsReview'] },

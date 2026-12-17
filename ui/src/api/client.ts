@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { observeUnfollowJob } from './audienceUnfollowStatus'
 const API_BASE = '/api'
 
 interface ApiResponse<T> {
@@ -192,6 +193,7 @@ export interface QueueItemView {
   status: string
   statusLabel: string
   lane: string
+  reviewRevision: string | null
   targetUsername: string | null
   behavior: BehaviorDecision | null
   personaModelVersion: string
@@ -671,6 +673,7 @@ export interface OperatorReadiness {
   reasoningAgent: {
     attached: boolean
     adapterType: string
+    accountHandle?: string
     sessionId: string
     runId: string
     lastSeenAt: number | null
@@ -925,6 +928,8 @@ export interface DraftEditorData {
   candidate: { key: string; title: string; text: string; url: string; source: string }
   pipeline: string
   pipelineLabel: string
+  reviewRevision: string | null
+  backgroundPublication: 'off' | 'configured' | 'unavailable' | null
   queueItem: QueueItemView | null
   growthFit: StrategicRelevance
   analysis: { score: number; gates: Record<string, unknown>; gatesView: GatesView; breakdown: Record<string, number>; growthPackaging: GrowthPackagingReview | null }
@@ -936,6 +941,7 @@ export interface DraftEditorData {
     canApprove: boolean
     canApproveReply: boolean
     approvedReplyReadyForBrowser: boolean
+    replyApprovalNeedsReview: boolean
     approvedMainFeed: boolean
   }
   relationship: { username: string; stage: string; targetScore: number; classes: string[]; theirRepliesToUs: number; meaningfulInteractions: number } | null
@@ -988,10 +994,15 @@ export function useConversationDetail(key: string | null) {
   })
 }
 
-export function useConversationAction(action: string, key: string | null) {
+export function useConversationAction<Variables extends Record<string, unknown> = Record<string, unknown>>(action: string, key: string | null) {
   const queryClient = useQueryClient()
-  return useMutation<unknown, Error, Record<string, unknown>>({
+  return useMutation<unknown, Error, Variables>({
     mutationFn: (payload) => postApi(`/conversations/${encodeURIComponent(key ?? '')}/${action}`, payload),
+    onError: (error) => {
+      if (error instanceof ApiError && error.code === 'APPROVAL_CONFLICT') {
+        void queryClient.invalidateQueries({ queryKey: ['conversation', key] })
+      }
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['conversation', key] })
       void queryClient.invalidateQueries({ queryKey: ['conversations'] })
@@ -1036,10 +1047,16 @@ export function useDraftEditor(id: number | null) {
   })
 }
 
-export function useQueueAction(action: string) {
+export function useQueueAction<Variables extends Record<string, unknown> = Record<string, unknown>>(action: string) {
   const queryClient = useQueryClient()
-  return useMutation<unknown, Error, Record<string, unknown>>({
+  return useMutation<unknown, Error, Variables>({
     mutationFn: (payload) => postApi(`/queue/${action}`, payload),
+    onError: (error) => {
+      if (error instanceof ApiError && error.code === 'APPROVAL_CONFLICT') {
+        void queryClient.invalidateQueries({ queryKey: ['create'] })
+        void queryClient.invalidateQueries({ queryKey: ['draft'] })
+      }
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['create'] })
       void queryClient.invalidateQueries({ queryKey: ['draft'] })
@@ -1557,7 +1574,7 @@ export interface AudienceData {
 interface AudienceUnfollowJob {
   jobId: string
   username: string
-  status: 'pending' | 'success' | 'failed'
+  status: 'pending' | 'success' | 'failed' | 'uncertain'
   profile?: AudienceProfile | null
   error?: string | null
 }
@@ -1586,15 +1603,30 @@ export function useAudienceUnfollow() {
   const queryClient = useQueryClient()
   return useMutation<AudienceUnfollowJob, Error, string>({
     mutationFn: async (username: string) => {
-      const started = await postApi<AudienceUnfollowJob>('/audience/unfollow', { username, confirmUnfollow: true })
-      const deadline = Date.now() + 60_000
-      while (Date.now() < deadline) {
-        const job = await fetchApi<AudienceUnfollowJob>(`/audience/unfollow/${encodeURIComponent(started.jobId)}`)
-        if (job.status === 'success') return job
-        if (job.status === 'failed') throw new ApiError(job.error || `X did not complete the unfollow for @${username}.`)
-        await wait(750)
+      const uncertain = () => new ApiError(
+        `The unfollow for @${username} could not be confirmed. Check the profile on X before taking another action.`,
+        'UNFOLLOW_UNCERTAIN',
+      )
+      let started: AudienceUnfollowJob
+      try {
+        started = await postApi<AudienceUnfollowJob>('/audience/unfollow', { username, confirmUnfollow: true })
+      } catch (error) {
+        if (error instanceof ApiError && ['ACTION_REJECTED', 'BAD_REQUEST', 'UNAUTHORIZED', 'FORBIDDEN'].includes(error.code ?? '')) throw error
+        throw uncertain()
       }
-      throw new ApiError(`Unfollow for @${username} is still running in the background. Refresh Audience shortly to see the final state.`)
+      if (!started?.jobId) throw uncertain()
+      const deadline = Date.now() + 60_000
+      const job = await observeUnfollowJob(
+        started,
+        () => request<AudienceUnfollowJob>(`/audience/unfollow/${encodeURIComponent(started.jobId)}`, {
+          signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+        }),
+        () => wait(750),
+        () => Date.now() >= deadline,
+      )
+      if (job.status === 'success') return job
+      if (job.status === 'failed') throw new ApiError(job.error || `X did not complete the unfollow for @${username}.`)
+      throw uncertain()
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['audience'] })

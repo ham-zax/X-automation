@@ -191,6 +191,12 @@ const readStatus = async (home) => JSON.parse(await readFile(path.join(home, 'st
 const readLog = async (file) => { try { return await readFile(file, 'utf8'); } catch { return null; } };
 const pinLink = (home) => readlink(path.join(home, 'current'));
 
+function assertCommitInstant(value) {
+  // Git versions may serialize a UTC commit as either Z or +00:00.
+  assert.match(value, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/);
+  assert.equal(Date.parse(value), Date.parse(COMMIT_DATE));
+}
+
 function assertPinUntouched(status, scenario) {
   assert.equal(status.pinnedCommit, scenario.pinSha);
   assert.equal(status.pinnedCommitDate, COMMIT_DATE);
@@ -215,7 +221,7 @@ test('an unapproved candidate never executes and the pin stays healthy', async (
   assert.equal(status.approvedCommit, null);
   assert.equal(status.candidate.commit, scenario.candidateSha);
   assert.match(status.candidate.commit, /^[0-9a-f]{40}$/);
-  assert.equal(status.candidate.commitDate, COMMIT_DATE);
+  assertCommitInstant(status.candidate.commitDate);
   assert.match(status.candidate.result, /awaiting owner review/i);
   assert.match(status.candidate.result, /not approved/i);
   assert.match(status.candidate.result, /no smoke test ran/i);
@@ -271,7 +277,7 @@ test('the exact approved commit is trusted, smoke-tested and promoted', async ()
   assert.equal(status.healthy, true);
   assert.equal(status.reason, null);
   assert.equal(status.pinnedCommit, scenario.candidateSha);
-  assert.equal(status.pinnedCommitDate, COMMIT_DATE);
+  assertCommitInstant(status.pinnedCommitDate);
   assert.equal(status.previousCommit, scenario.pinSha);
   assert.equal(status.candidate, null);
   assert.equal(status.approvedCommit, scenario.candidateSha);
@@ -326,7 +332,7 @@ test('an approved candidate that cannot export reports the failure and keeps the
   assert.match(status.checkedAt, /^\d{4}-\d{2}-\d{2}T/);
   assert.equal(status.approvedCommit, scenario.candidateSha);
   assert.equal(status.candidate.commit, scenario.candidateSha);
-  assert.equal(status.candidate.commitDate, COMMIT_DATE);
+  assertCommitInstant(status.candidate.commitDate);
   assert.equal(status.candidate.result, 'failed: export: unable to export approved candidate');
 
   assert.equal(await pinLink(scenario.home), path.join('releases', scenario.pinSha));
@@ -380,7 +386,7 @@ test('verified_client verifies a clean candidate, smoke-tests it and promotes', 
   assert.equal(status.healthy, true);
   assert.equal(status.reason, null);
   assert.equal(status.pinnedCommit, scenario.candidateSha);
-  assert.equal(status.pinnedCommitDate, COMMIT_DATE);
+  assertCommitInstant(status.pinnedCommitDate);
   assert.equal(status.previousCommit, scenario.pinSha);
   assert.equal(status.candidate, null);
   assert.equal(status.approvedCommit, null);
@@ -400,7 +406,7 @@ test('verified_client rejects a candidate that reads a credential before it exec
   const status = await readStatus(scenario.home);
   assertPinUntouched(status, scenario);
   assert.equal(status.candidate.commit, scenario.candidateSha);
-  assert.equal(status.candidate.commitDate, COMMIT_DATE);
+  assertCommitInstant(status.candidate.commitDate);
   assert.match(status.candidate.result, /^failed: verify:/);
   assert.match(status.candidate.result, /AUTH_TOKEN/);
   assert.equal(await readLog(scenario.smokeLog), null, 'a rejected candidate must never execute');

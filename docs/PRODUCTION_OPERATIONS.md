@@ -10,6 +10,7 @@ Use Node 24 and the committed lockfiles. In a separate release checkout, run:
 npm ci
 npm ci --prefix ui
 npm test
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_growth_harness.py' -k ExchangeTests
 npm run test:ui --prefix ui
 npm run lint --prefix ui
 npm run ui:build
@@ -49,6 +50,8 @@ Restore only to a new directory that does not exist. The tool refuses every exis
 ```bash
 npm run restore -- /secure/backups/x-test-2026-10-01 /secure/recovery/x-test-2026-10-01
 ```
+
+Restore checks the copied files against the backup manifest. It then makes verified application-managed draft attachments portable by rewriting only their paths in the restored database, not the backup or any approval records. Run the application from the checked-out state directory so relative `.x-media` paths resolve there. Review a nonzero `unresolvedDraftMedia` count before resuming any work; those references were not rebound because the archived name, size or digest did not match. Check an actual restored attachment in the private UI during recovery rehearsal.
 
 The result contains state, not application code or dependencies. Prepare the matching application commit in a separate checkout, run the release checks, then place the recovered state in that isolated checkout. Set `AI_SECRETS_FILE` to its recovered `.secrets/ai-secrets.json`; an old absolute path in `.env` is not automatically rewritten. Review all credentials, host bindings and environment settings. Do not attach an X browser session or permit outbound work during a rehearsal. Validate the restored records through read-only bridge commands such as `operator-status`, `queue` and `publication-attempts` after preserving the pristine restore. Startup/bridge migrations may change the rehearsal copy, so keep the verified backup intact.
 
