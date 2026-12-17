@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useCreate, useQueueAction, type QueueItemView, type SchedulePlan } from '../../api/client'
 import {
   Badge,
@@ -14,6 +14,7 @@ import {
 import { GrowthFitPanel } from './GrowthFitPanel'
 import { PageHeader, SegmentedTabs } from '../../components/workspace'
 import { buildPostViews } from './createView'
+import { countUnknownPosts } from './postReviewView'
 
 const ROUTE_OPTIONS = [
   ['original', 'Original post'],
@@ -346,13 +347,18 @@ function QueueCard({ item, compact = false }: { item: QueueItemView; compact?: b
 export function Create() {
   const { data, isLoading, error, refetch } = useCreate()
   const [activeView, setActiveView] = useState<string | null>(null)
+  const unresolvedHeading = useRef<HTMLHeadingElement>(null)
+  const [jumpRequest, requestJump] = useState(0)
+  useEffect(() => {
+    if (jumpRequest > 0) unresolvedHeading.current?.focus()
+  }, [jumpRequest])
 
   if (isLoading) {
-    return <Loading message="Loading your create workspace..." />
+    return <Loading message="Loading Posts…" />
   }
 
-  if (error) {
-    return <Error message={error.message} onRetry={() => refetch()} />
+  if (error && !data) {
+    return <div className="space-y-6"><PageHeader title="Posts" /><Error message={error.message} onRetry={() => refetch()} /></div>
   }
 
   if (!data || data.sections.length === 0) {
@@ -363,9 +369,10 @@ export function Create() {
           title="Posts"
           note="Draft → review → approve → publish."
         />
-        <div className="rounded-lg border border-slate-200 bg-white p-6 text-sm text-slate-600">
-          No active post work. Start in Discover and choose what a source should become.
-        </div>
+        <Notice tone="neutral" title="No posts yet">
+          Start from a source in Discover, then choose what to draft.
+          <div className="mt-3"><a href="#/discover" className="action-button" data-variant="primary">Go to Discover</a></div>
+        </Notice>
       </div>
     )
   }
@@ -377,6 +384,7 @@ export function Create() {
     || views[0]
   const selectedView = views.find((view) => view.id === activeView) || initialView
   const visibleSections = selectedView.sections.filter((section) => section.items.length > 0)
+  const unknownCount = countUnknownPosts(data.sections)
 
   return (
     <div className="space-y-6">
@@ -389,24 +397,34 @@ export function Create() {
 
       <p className="text-sm text-slate-500">Background publication needs both an approved post and a verified official API account.</p>
 
-      <div className="lifecycle-tabs">
-      <SegmentedTabs
-        active={selectedView.id}
-        onChange={setActiveView}
-        ariaLabel="Post lifecycle"
-        items={views.map((view) => ({ id: view.id, label: view.label, count: view.count, tone: view.tone }))}
-      />
+      {error && <Notice tone="warning" title="Posts could not refresh">Showing the last loaded status. <button type="button" onClick={() => refetch()} className="font-semibold underline">Refresh Posts</button></Notice>}
+      {unknownCount > 0 && (
+        <Notice tone="warning" title={unknownCount === 1 ? '1 attempt has an unknown outcome' : `${unknownCount} attempts have unknown outcomes`}>
+          Check the original outcome before taking further action. Do not retry an uncertain send.
+          <div className="mt-3">
+            <button type="button" className="action-button" onClick={() => { setActiveView('attention'); requestJump(count => count + 1) }}>
+              Review unknown {unknownCount === 1 ? 'attempt' : 'attempts'}
+            </button>
+          </div>
+        </Notice>
+      )}
+
+      <div className="lifecycle-tabs overflow-x-auto pb-1">
+        <SegmentedTabs
+          active={selectedView.id}
+          onChange={setActiveView}
+          ariaLabel="Post lifecycle"
+          items={views.map((view) => ({ id: view.id, label: view.label, count: view.count, tone: view.tone }))}
+        />
       </div>
 
-
-
       {visibleSections.length === 0 ? (
-        <Notice tone="neutral" title="Nothing here">Nothing is in this lifecycle view right now.</Notice>
+        <Notice tone="neutral" title={`No items in ${selectedView.label}`}>Choose another view above or go to <a href="#/discover" className="font-semibold underline">Discover</a> for a new source.</Notice>
       ) : visibleSections.map((section) => (
-        <section key={section.id}>
+        <section key={section.id} aria-labelledby={`post-section-${section.id}`}>
           <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
             <div>
-              <h3 className="text-lg font-semibold text-slate-900">{section.title}</h3>
+              <h2 id={`post-section-${section.id}`} ref={section.id === 'unresolved' ? unresolvedHeading : undefined} tabIndex={section.id === 'unresolved' ? -1 : undefined} className="text-lg font-semibold text-slate-900">{section.title}</h2>
               <p className="mt-0.5 text-sm text-slate-600">{section.note}</p>
             </div>
             {selectedView.sections.length > 1 && <span className="text-xs tabular-nums text-slate-500">{section.items.length}</span>}

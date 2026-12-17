@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ApiError,
   useBehaviorSelect,
   useDraftAction,
   useDraftMediaRemove,
@@ -21,6 +22,7 @@ import {
 } from '../../components/primitives'
 import { useUnsavedChanges } from '../../router'
 import { WritingApproachPanel } from './WritingApproachPanel'
+import { draftLifecycle, savedReviewUnits } from './postReviewView'
 
 const MEDIA_TYPE_OPTIONS = [
   ['none', 'No visual'],
@@ -263,6 +265,11 @@ export function DraftEditor({ data, blocked = false, onStateChange }: { data: Dr
   const { draft, pipeline, flags } = data
   const isThread = pipeline === 'thread'
   const readOnly = flags.readOnly
+  const lifecycle = draftLifecycle(data.queueItem?.status, readOnly)
+  const heading = lifecycle === 'uncertain' ? 'Publication outcome unknown'
+    : lifecycle === 'publishing' ? 'Publication in progress'
+    : readOnly ? (flags.engagementReply ? 'Sent reply' : 'Published post')
+    : flags.engagementReply ? 'Edit reply' : isThread ? 'Edit thread' : 'Edit post'
   const editorMeta = (draft.editor || {}) as {
     decision?: string
     riskFlags?: string[]
@@ -341,6 +348,8 @@ export function DraftEditor({ data, blocked = false, onStateChange }: { data: Dr
   const [previewPending, setPreviewPending] = useState(false)
 
   const save = useDraftAction(draft.id, 'save')
+  const [copyStatus, setCopyStatus] = useState('')
+  const saveConflict = save.error instanceof ApiError && save.error.code === 'DRAFT_CONFLICT'
   const generate = useDraftAction(draft.id, 'generate')
   const mediaUpload = useDraftMediaUpload(draft.id)
   const mediaRemove = useDraftMediaRemove(draft.id)
@@ -395,10 +404,21 @@ export function DraftEditor({ data, blocked = false, onStateChange }: { data: Dr
   const markTextDirty = () => {
     setDirty(true)
     setOwnerEvidenceConfirmed(false)
+    setCopyStatus('')
+  }
+
+  async function copyLocalText() {
+    try {
+      await navigator.clipboard.writeText(savedReviewUnits(body, threadParts, pipeline).join('\n\n'))
+      setCopyStatus('Text copied.')
+    } catch {
+      setCopyStatus('Clipboard unavailable. Select and copy your text in the editor.')
+    }
   }
 
   const handleSave = () => {
     if (pending || blocked) return
+    setCopyStatus('')
     save.mutate({ ...previewPayload, operatorContext, expectedUpdatedAt: editRevision.current }, {
       onSuccess: () => {
         setDirty(false)
@@ -458,9 +478,9 @@ export function DraftEditor({ data, blocked = false, onStateChange }: { data: Dr
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-            {readOnly ? (flags.engagementReply ? 'Sent reply' : 'Published post') : flags.engagementReply ? 'Reply draft' : 'Post draft'}
+            {readOnly ? 'Read-only publication record' : flags.engagementReply ? 'Reply draft' : 'Post draft'}
           </div>
-          <h1 className="mt-1 text-2xl font-semibold text-slate-900">{readOnly ? (flags.engagementReply ? 'Sent reply' : 'Published post') : flags.engagementReply ? 'Edit reply' : isThread ? 'Edit thread' : 'Edit post'}</h1>
+          <h1 className="mt-1 text-2xl font-semibold text-slate-900">{heading}</h1>
           <p className="mt-1 line-clamp-2 text-sm text-slate-500">{data.candidate.title}</p>
           <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-500">
             <span>{data.pipelineLabel}</span>
@@ -483,13 +503,16 @@ export function DraftEditor({ data, blocked = false, onStateChange }: { data: Dr
       </div>
 
       {readOnly && (
-        <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">
-          <strong>{flags.engagementReply ? 'This is the reply that was sent.' : 'This is the text that was published.'}</strong>
-          {' '}It is kept as read-only history so later edits cannot rewrite what actually went out.
-          {data.queueItem?.outputUrl && (
+        <Notice tone={lifecycle === 'uncertain' ? 'warning' : 'neutral'} title="Saved text is locked">
+          {lifecycle === 'uncertain'
+            ? 'This is what the attempt intended to send, not proof that it appeared on X. Verify the original outcome before taking another action.'
+            : lifecycle === 'publishing'
+              ? 'This version is being tracked. Do not send it again while the attempt is in progress.'
+              : 'This snapshot records what was published and cannot be edited.'}
+          {lifecycle === 'published' && data.queueItem?.outputUrl && (
             <> <a href={data.queueItem.outputUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-sky-700 underline">View on X ↗</a></>
           )}
-        </div>
+        </Notice>
       )}
 
       <div>
@@ -544,18 +567,16 @@ export function DraftEditor({ data, blocked = false, onStateChange }: { data: Dr
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
         <div className="max-w-2xl text-sm text-slate-500">
-          {readOnly
-            ? 'Completed text is preserved as a read-only historical snapshot.'
-            : flags.engagementReply
-              ? 'This exact reply sends only after explicit approval. It is never scheduled.'
-              : 'Saving does not publish. Approval and the publishing plan remain separate decisions.'}
+          {!readOnly && (flags.engagementReply
+            ? 'Saving changes does not send a reply. Approval records the exact text and target.'
+            : 'Saving a draft does not publish it. Review and approval are separate steps.')}
         </div>
         {!readOnly && (
           <div className="flex items-center gap-3">
             {(dirty || contextDirty) ? <span role="status" className="text-xs text-amber-600">Unsaved changes</span> : save.isSuccess && <span role="status" className="text-xs text-emerald-700">Saved</span>}
             <button
               onClick={handleSave}
-              disabled={save.isPending || (!dirty && !contextDirty)}
+              disabled={save.isPending || saveConflict || (!dirty && !contextDirty)}
               className="action-button" data-variant="primary"
             >
               {save.isPending ? 'Saving…' : 'Save changes'}
@@ -564,7 +585,13 @@ export function DraftEditor({ data, blocked = false, onStateChange }: { data: Dr
         )}
       </div>
 
-      {save.isError && (
+      {saveConflict ? (
+        <Notice tone="warning" title="Your copy was not saved">
+          <p role="alert">The saved draft changed while you were editing. Your text is still here. Copy it before reloading the page to review the latest version.</p>
+          <button type="button" onClick={copyLocalText} className="action-button mt-3">Copy my text</button>
+          {copyStatus && <p role="status" className="mt-2">{copyStatus}</p>}
+        </Notice>
+      ) : save.isError && (
         <div role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{save.error.message}</div>
       )}
       {generate.isError && (
