@@ -256,3 +256,20 @@ test('recovery projects a confirmed repost as a repost without transport or a se
   assert.equal(store.getQueueItem(queueItem.id).status, 'published');
   assert.deepEqual(store.listCandidateActions(key).map(action => action.action), ['repost']);
 });
+
+test('Posts remains available with a historical published thread that has no draft', async () => {
+  const key = addSource(830001);
+  const queueItem = store.ensureQueueItem(key, { lane: 'main', pipeline: 'thread' });
+  store.saveQueueItem({ id: queueItem.id, status: 'published', publishedAt: Date.now(), outputTweetId: '830002' });
+  assert.equal(store.getDraftByCandidate(key), null);
+
+  const existing = store.listPublishedMainFeedContent().find(item => item.candidateKey === key);
+  assert.equal(existing.outputTweetId, '830002');
+  assert.equal(existing.text, '');
+  assert.deepEqual(existing.threadParts, []);
+  assert.deepEqual(existing.semanticAnchors, []);
+
+  const response = await api('/api/create');
+  assert.equal(response.status, 200, response.message);
+  assert.ok(response.data.sections.find(section => section.id === 'published')?.items.some(item => item.id === queueItem.id));
+});

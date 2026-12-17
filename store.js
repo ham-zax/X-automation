@@ -2893,7 +2893,9 @@ export function listRecentMainFeedPublications({ limit = 20 } = {}) {
 function decodePublishedMainFeedQueueRow(row) {
   if (!row) return null;
   const candidate = getCandidate(row.candidate_key);
-  const threadParts = json(row.draft_thread_parts_json, []);
+  // A historical publication can have no row on the draft side of the join.
+  const rawThreadParts = json(row.draft_thread_parts_json, []);
+  const threadParts = Array.isArray(rawThreadParts) ? rawThreadParts : [];
   const editor = json(row.draft_editor_json, {});
   return {
     queueItemId: Number(row.id),
@@ -2906,8 +2908,8 @@ function decodePublishedMainFeedQueueRow(row) {
     publishedAt: Number(row.published_at || row.updated_at || 0),
     text: row.pipeline === 'thread' ? String(threadParts[0] || '') : String(row.draft_body || ''),
     body: String(row.draft_body || ''),
-    threadParts: Array.isArray(threadParts) ? threadParts : [],
-    semanticAnchors: Array.isArray(editor.semanticAnchors) ? editor.semanticAnchors : [],
+    threadParts,
+    semanticAnchors: Array.isArray(editor?.semanticAnchors) ? editor.semanticAnchors : [],
     topics: Array.isArray(candidate?.niche?.tags) ? candidate.niche.tags : [],
   };
 }
@@ -2935,7 +2937,8 @@ export function listPublishedMainFeedContent({ limit = 30 } = {}) {
     const queueItem = getQueueItemByCandidate(row.candidate_key);
     if (queueItem && (!['main', 'main_feed'].includes(queueItem.lane) || !['original', 'quote', 'thread'].includes(queueItem.pipeline))) continue;
     const candidate = getCandidate(row.candidate_key);
-    const threadParts = json(row.thread_parts_json, []);
+    const rawThreadParts = json(row.thread_parts_json, []);
+    const threadParts = Array.isArray(rawThreadParts) ? rawThreadParts : [];
     const editor = json(row.editor_json, {});
     const pipeline = queueItem?.pipeline && ['original', 'quote', 'thread'].includes(queueItem.pipeline) ? queueItem.pipeline : 'original';
     published.push({
@@ -2949,8 +2952,8 @@ export function listPublishedMainFeedContent({ limit = 30 } = {}) {
       publishedAt: Number(queueItem?.publishedAt || row.updated_at || 0),
       text: pipeline === 'thread' ? String(threadParts[0] || '') : String(row.body || ''),
       body: String(row.body || ''),
-      threadParts: Array.isArray(threadParts) ? threadParts : [],
-      semanticAnchors: Array.isArray(editor.semanticAnchors) ? editor.semanticAnchors : [],
+      threadParts,
+      semanticAnchors: Array.isArray(editor?.semanticAnchors) ? editor.semanticAnchors : [],
       topics: Array.isArray(candidate?.niche?.tags) ? candidate.niche.tags : [],
     });
     seen.add(row.candidate_key);
