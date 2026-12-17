@@ -700,7 +700,10 @@ test('real bridge writer-packet carries the resolved brief and refuses malformed
     topicBrief: malformedSelector,
   });
   const actResult = bridgeResult(actRun);
-  assert.match(actResult.error || '', /has no selected paragraph/);
+  // Citation validation belongs to the Writer command above. The retired
+  // direct browser command refuses before a citation can authorize anything.
+  assert.match(actResult.error || '', /Direct browser publication is disabled/);
+  assert.deepEqual(store.getDraft(savedDraft.id), draftBefore);
   assert.deepEqual(store.listQueueItems({ limit: 1000 }), queueBefore);
   assert.deepEqual(store.listPublicationAttempts({ limit: 1000 }), attemptsBefore);
   assert.deepEqual(store.listRelationshipEvents(TARGET, { limit: 50 }), eventsBefore);
